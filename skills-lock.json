@@ -1,0 +1,26 @@
+{
+  "version": 2,
+  "skills": {
+    "speech-to-text": {
+      "source": "sarvamai/skills",
+      "commit": "a9bab6a8cda76961fe4e1d80e0e65745d20c01ea",
+      "sourceType": "github",
+      "skillPath": "speech-to-text/SKILL.md",
+      "computedHash": "ef5732043e6ced1b1fef18dbe609e1f914ef4723bd50772e1f26fff1e47dc071"
+    },
+    "text-to-speech": {
+      "source": "sarvamai/skills",
+      "commit": "a9bab6a8cda76961fe4e1d80e0e65745d20c01ea",
+      "sourceType": "github",
+      "skillPath": "text-to-speech/SKILL.md",
+      "computedHash": "00594f4e52b92b37e21cd74a00cfee17d1201215db838921fd4702c6f71fb50e"
+    },
+    "voice-agents": {
+      "source": "sarvamai/skills",
+      "commit": "a9bab6a8cda76961fe4e1d80e0e65745d20c01ea",
+      "sourceType": "github",
+      "skillPath": "voice-agents/SKILL.md",
+      "computedHash": "f22ee3be1df967c8555b6c56a4910b027c97c90283bd721c7b29d0a12ac3d84b"
+    }
+  }
+}
