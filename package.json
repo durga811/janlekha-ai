@@ -1,0 +1,47 @@
+{
+  "name": "janlekha",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "node --env-file-if-exists=.env scripts/dev.ts",
+    "api": "node --env-file-if-exists=.env server/index.ts",
+    "agent": "node --env-file-if-exists=.env agent/index.ts start --log-level warn",
+    "build": "tsc --noEmit && vite build",
+    "start": "node --env-file-if-exists=.env server/index.ts",
+    "test": "node --test tests/*.test.ts",
+    "test:voice": "node --env-file-if-exists=.env scripts/voice-smoke.ts"
+  },
+  "dependencies": {
+    "@fastify/cookie": "^11",
+    "@fastify/static": "^11",
+    "@google/genai": "^1",
+    "@livekit/agents": "1.11.0",
+    "@livekit/agents-plugin-sarvam": "1.11.0",
+    "@livekit/agents-plugin-silero": "1.11.0",
+    "fastify": "^5",
+    "livekit-client": "^2",
+    "livekit-server-sdk": "^2",
+    "lucide-react": "^0.577",
+    "qrcode.react": "^4",
+    "react": "^19",
+    "react-dom": "^19",
+    "zod": "^4"
+  },
+  "devDependencies": {
+    "@types/node": "^24",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "@vitejs/plugin-react": "^6",
+    "typescript": "^6",
+    "vite": "^8",
+    "@livekit/rtc-node": "1.2.3"
+  },
+  "overrides": {
+    "glob": "^14.0.2",
+    "adm-zip": "^0.6.1"
+  }
+}
