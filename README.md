@@ -1,6 +1,8 @@
 # janLekha
 
-A fictional census workspace for enumerators. Each member has seven questionnaire fields and can use a live AI interview, a QR interview, a recorded clip, or manual entry. The enumerator reviews every member before submitting the household.
+A fictional census workspace for enumerators. Each member has ten questionnaire fields and can use a live AI interview, a QR interview, a recorded clip, or manual entry. The enumerator reviews every member before submitting the household.
+
+The **Rooted India — Voices of Diversity** theme uses the India-map voice mark and a transparent enumerator illustration. Its Manrope and Noto fonts are bundled with the app.
 
 ## Run locally
 
@@ -19,11 +21,13 @@ For live voice, use the existing provider values in `.env` or copy `.env.example
 
 Use `npm run dev -- --web-only` if you run the worker separately. Start or restart a standalone worker with `npm run agent`. If an interview times out, select **Reconnect** after the worker is running to retry with the same saved answers.
 
-In the household workspace, select a member and choose **Live AI interview**. Choose English, Hindi or Odia, select Subha or Priya, and give consent before starting the microphone. For example, Suresh Das can say he is 45, is the head of his household, reports male, is married, speaks Odia as his mother tongue and completed primary school. Confirm the spoken summary, return to the form, and correct or approve the answers.
+In the household workspace, choose a member, select the interview language, and open **Live AI interview**. Shubha is the interviewer. Give consent before starting the microphone. For example, Suresh Das can say he is 45, is the head of his household, reports male, is married, speaks Odia as his mother tongue and completed primary school. Confirm the spoken summary, then review the answers in the form.
 
 Manual entry works with no provider credentials. It requires connectivity to the app server. QR links work in another browser profile on localhost for development. A phone needs a reachable HTTPS origin to open the app and use its microphone.
 
-The interviewer can switch between English, Hindi and Odia when the respondent asks. The mother-tongue field suggests the 22 Scheduled Languages and English and accepts other entries.
+Shubha can switch among English, Hindi, Hinglish, and Odia when the respondent asks, and reads back answers in the current interview language. The form saves answers in English and uses Latin letters for names. The mother-tongue field suggests the 22 Scheduled Languages and English and accepts other entries.
+
+Each QR invitation opens a separate room for one respondent and Shubha. By default the QR can be scanned for 15 minutes. After scanning, the respondent has 15 minutes to start a 30-minute call. Reconnecting keeps the original call deadline and saved answers.
 
 Recorded interviews run up to 15 minutes. Select **Stop and process** to send the clip to Sarvam Batch and generate a preview. Continue other work while the dashboard tracks progress. Open the recording when it shows **Ready to apply**, check the proposed answers, and select **Apply & edit**. This keeps the answers in SQLite and opens the editable form.
 
@@ -61,7 +65,8 @@ npm run build
 The audio smoke test sends generated fictional speech over actual LiveKit Cloud audio tracks. It checks agent audio, consent, capture, read-back, persistence, a manual correction, and approval. Run it with the worker active and the main API stopped, so the test can start its own temporary in-memory API on the configured port. The test makes short calls to configured providers.
 
 ```sh
-npm run test:voice -- en-IN hi-IN od-IN
+npm run test:voice -- en-IN hi-IN hi-IN-x-hinglish od-IN
+npm run test:voice -- --qr
 ```
 
 ## Provider choices

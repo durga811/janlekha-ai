@@ -7,12 +7,12 @@ import { existsSync } from 'node:fs';
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
-import { languageSchema, voiceSchema, manualInput, proposal, languages, spokenNames, missingFields, recordedTranscriptLimit } from '../shared/schema.ts';
+import { capturedCount, fields, languageSchema, voiceSchema, manualInput, proposal, missingFields, recordedTranscriptLimit } from '../shared/schema.ts';
 import type { RecordingPreview, RecordingProgress } from '../shared/schema.ts';
 import { agentName, voiceAvailable, workerKey } from './config.ts';
 import { AppError, Store, hash, MINUTE, publicSession, requireThat } from './store.ts';
 import type { SessionRow } from './store.ts';
-import { interpret, synthesize } from './providers.ts';
+import { interpret } from './providers.ts';
 import { downloadRecordingTranscript, recordingStatus, startRecordingJob } from './recording.ts';
 
 const email = 'hack@janlekha.com';
@@ -26,7 +26,7 @@ type RecordingJob = {
   clip: string; expires: number; error?: AppError; preview?: RecordingPreview;
 };
 const setup = z.strictObject({
-  mode: z.enum(['live', 'qr', 'recorded']), language: languageSchema, voice: voiceSchema, proxy: z.boolean(),
+  mode: z.enum(['live', 'qr', 'recorded']), language: languageSchema, voice: voiceSchema.optional(), proxy: z.boolean(),
 });
 const where = (params: unknown) => z.object({ id: idSchema }).parse(params).id;
 const citizenPath = (id: string) => '/api/citizen/' + id;
@@ -35,7 +35,7 @@ const participant = (id: string) => 'member-' + id;
 
 export async function buildApp(dbPath = process.env.DATABASE_PATH || './data/janlekha.db') {
   const app = Fastify({ bodyLimit: 32_768 });
-  const db = new Store(dbPath);
+  const db = new Store(dbPath, workerKey());
   await app.register(cookie);
   const secure = process.env.NODE_ENV === 'production';
   const configuredOrigin = process.env.PUBLIC_ORIGIN ? new URL(process.env.PUBLIC_ORIGIN).origin : undefined;
@@ -49,7 +49,7 @@ export async function buildApp(dbPath = process.env.DATABASE_PATH || './data/jan
     const now = Date.now();
     const previous = allowances.get(key);
     const window = previous && previous.until > now ? previous : { count: 0, until: now + minutes * MINUTE };
-    requireThat(window.count < max, 429, 'Demo limit reached. Try again later.');
+    requireThat(window.count < max, 429, 'Too many requests. Try again later.');
     window.count++;
     allowances.set(key, window);
   }
@@ -115,19 +115,20 @@ export async function buildApp(dbPath = process.env.DATABASE_PATH || './data/jan
       db.activeSession(row.id);
     }
     const token = new AccessToken(process.env.LIVEKIT_API_KEY, process.env.LIVEKIT_API_SECRET, {
-      identity: participant(row.id), ttl: 90,
+      identity: participant(row.id), ttl: 300,
     });
     token.addGrant({ roomJoin: true, room: row.id, canPublish: true, canPublishSources: [TrackSource.MICROPHONE], canSubscribe: true, canPublishData: true });
     token.roomConfig = new RoomConfiguration({
       agents: [new RoomAgentDispatch({ agentName, metadata })],
-      maxParticipants: 2, emptyTimeout: 45, departureTimeout: 45,
+      maxParticipants: 2, emptyTimeout: 75, departureTimeout: 120,
     });
-    db.db.prepare('UPDATE interview SET admitted = 1 WHERE id = ?').run(row.id);
-    return { url: process.env.LIVEKIT_URL, token: await token.toJwt(), identity: participant(row.id) };
+    const jwt = await token.toJwt();
+    db.admitVoice(row.id);
+    return { url: process.env.LIVEKIT_URL, token: jwt, identity: participant(row.id) };
   }
   const citizenView = (row: SessionRow) => {
     const { answers } = db.member(row.member);
-    return { interview: publicSession(row), captured: 7 - missingFields(answers).length };
+    return { interview: publicSession(row), captured: capturedCount(answers) };
   };
   let cleaning = false;
   async function cleanup() {
@@ -159,7 +160,7 @@ export async function buildApp(dbPath = process.env.DATABASE_PATH || './data/jan
 
   app.get('/api/health', () => ({ ok: true, voice: voiceAvailable(), recording: Boolean(process.env.SARVAM_API_KEY && process.env.GEMINI_API_KEY) }));
   app.post('/api/login', (req, reply) => {
-    requireThat(process.env.DEMO_MODE !== 'false', 403, 'Demo login is disabled.');
+    requireThat(process.env.DEMO_MODE !== 'false', 403, 'Sign-in is unavailable.');
     const input = z.strictObject({ email: z.string().trim().max(100), password: z.string().max(100) }).parse(req.body);
     limit('login:' + req.ip, 25, 15);
     requireThat(input.email.toLowerCase() === email && timingSafeEqual(scryptSync(input.password, salt, 32), passwordHash), 401, 'Check your email and password.');
@@ -197,21 +198,14 @@ export async function buildApp(dbPath = process.env.DATABASE_PATH || './data/jan
     return db.approve(where(req.params), workspace(req.cookies), input.revision, input.reviewed);
   });
   app.post('/api/households/:id/submit', req => db.submit(where(req.params), workspace(req.cookies)));
-  app.post('/api/voice-preview', async (req, reply) => {
-    const owner = workspace(req.cookies);
-    const { voice, language } = z.strictObject({ voice: voiceSchema, language: languageSchema }).parse(req.body);
-    limit('preview:' + owner, 24, 60);
-    limit('sarvam-preview', 150, 60);
-    return reply.type('audio/wav').send(await synthesize(languages[language].sample(spokenNames[language][voice]), language, voice));
-  });
   app.post('/api/members/:id/interviews', req => {
     const owner = workspace(req.cookies);
     const config = setup.parse(req.body);
     requireThat(config.mode === 'recorded' ? process.env.SARVAM_API_KEY && process.env.GEMINI_API_KEY : voiceAvailable(),
-      503, 'This collection method needs configured providers. Manual entry is available.');
+      503, 'This collection method is temporarily unavailable. You can enter answers manually.');
     limit('sessions:' + owner, 20, 60);
     limit('sessions', 100, 60);
-    return db.createInterview(where(req.params), owner, config, inviteMinutes);
+    return db.createInterview(where(req.params), owner, { ...config, voice: 'shubh' }, inviteMinutes);
   });
   const ownedSession = (cookies: Record<string, string | undefined>, id: string) => {
     const owner = workspace(cookies);
@@ -219,6 +213,10 @@ export async function buildApp(dbPath = process.env.DATABASE_PATH || './data/jan
     const member = db.member(row.member, owner);
     return { row, member, owner };
   };
+  app.post('/api/interviews/:id/invitation', req => {
+    const { row } = ownedSession(req.cookies, where(req.params));
+    return { token: db.invitation(row.id) };
+  });
   app.post('/api/interviews/:id/end', req => {
     const { row } = ownedSession(req.cookies, where(req.params));
     recordings.delete(row.id);
@@ -285,11 +283,12 @@ export async function buildApp(dbPath = process.env.DATABASE_PATH || './data/jan
   async function extractRecording({ row, member }: ReturnType<typeof recording>, transcript: string) {
     limit('extract:' + row.id, 10, 10);
     limit('gemini-extract', 120, 60);
-    const result = await interpret({ transcript, stage: 'recorded', language: row.language, subject: member.name, proxy: Boolean(row.proxy) },
+    const result = await interpret({ transcript, stage: 'recorded', language: row.language, subject: member.name, proxy: Boolean(row.proxy), answers: member.answers },
       AbortSignal.timeout(22_000));
     db.activeSession(row.id);
     const seen = new Set();
     const answers = result.answers.flatMap(item => {
+      if (item.field === 'relationship' && member.role === 'Head' && member.answers.relationship?.value === 'head') return [];
       if (seen.has(item.field) || !transcript.normalize().includes(item.evidence.normalize())) return [];
       try {
         db.validate(member.id, item.field, item.value, item.disposition);
@@ -304,13 +303,14 @@ export async function buildApp(dbPath = process.env.DATABASE_PATH || './data/jan
   }
   async function completeRecording(ctx: ReturnType<typeof recording>, job: RecordingJob, providerId: string) {
     const { row } = ctx;
+    const started = Date.now();
     while (recordings.get(row.id) === job && Date.now() < job.expires) {
       db.activeSession(row.id);
       const status = await recordingStatus(providerId);
       if (['Completed', 'PartiallyCompleted', 'Failed'].includes(status.job_state)) {
         if (recordings.get(row.id) !== job) return;
         const output = status.job_details?.flatMap(detail => detail.outputs ?? [])[0];
-        requireThat(output, 422, 'Sarvam could not transcribe the recording. Retry or record again.');
+        requireThat(output, 422, 'Could not transcribe the recording. Retry or record again.');
         const transcript = await downloadRecordingTranscript(providerId, output.file_name);
         if (recordings.get(row.id) !== job) return;
         db.activeSession(row.id);
@@ -327,7 +327,7 @@ export async function buildApp(dbPath = process.env.DATABASE_PATH || './data/jan
         }
         return;
       }
-      await delay(5000, undefined, { ref: false });
+      await delay(Date.now() - started < 20_000 ? 2000 : 5000, undefined, { ref: false });
     }
   }
   app.get('/api/interviews/:id/transcribe', (req): RecordingProgress => {
@@ -359,7 +359,7 @@ export async function buildApp(dbPath = process.env.DATABASE_PATH || './data/jan
     const head = db.householdHead(household);
     return {
       interview: publicSession(row), subject: answers.fullName?.value ?? name, answers, revision, participant: participant(row.id),
-      headName: head?.name ?? null, subjectIsHead: head?.id === id,
+      headName: head?.name ?? null, subjectIsHead: head?.id === id, consented: Boolean(row.consented),
     };
   });
   app.post('/api/internal/interviews/:id/language', req => {
@@ -371,7 +371,7 @@ export async function buildApp(dbPath = process.env.DATABASE_PATH || './data/jan
   app.post('/api/internal/interviews/:id/turn', req => {
     const row = voiceSession(where(req.params));
     const input = z.strictObject({
-      turnId: z.uuid(), revision: z.number().int(), transcript: z.string().min(1).max(4000), answers: z.array(proposal).max(7),
+      turnId: z.uuid(), revision: z.number().int(), transcript: z.string().min(1).max(4000), answers: z.array(proposal).max(fields.length),
     }).parse(req.body);
     return db.propose(row.id, input.revision, input.turnId, input.transcript, input.answers);
   });
@@ -388,7 +388,8 @@ export async function buildApp(dbPath = process.env.DATABASE_PATH || './data/jan
       const result = status === 'completed' && missingFields(db.member(row.member).answers).length ? 'incomplete' : status;
       return db.transaction(() => db.release(row.id, result));
     }
-    db.db.prepare('UPDATE interview SET status = ? WHERE id = ?').run(status, row.id);
+    db.db.prepare("UPDATE interview SET status = ?, consented = CASE WHEN ? = 'interviewing' THEN 1 ELSE consented END WHERE id = ?")
+      .run(status, status, row.id);
     return publicSession(db.session(row.id));
   });
 

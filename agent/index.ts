@@ -7,13 +7,14 @@ import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { agentName, port, voiceAvailable, workerKey } from '../server/config.ts';
 import { interpret } from '../server/providers.ts';
-import { labels, missingFields, spokenNames } from '../shared/schema.ts';
+import { labels, missingFields, speechLanguage, spokenNames } from '../shared/schema.ts';
 import type { Interview, Member, Field } from '../shared/schema.ts';
-import { prompts, questionFor, readBack } from './prompts.ts';
+import { clarificationFor, prompts, questionFor } from './prompts.ts';
+import { readBack } from './summary.ts';
 
 interface InterviewState {
   interview: Interview; subject: string; answers: Member['answers']; revision: number; participant: string;
-  headName: string | null; subjectIsHead: boolean;
+  headName: string | null; consented: boolean;
 }
 class WorkerError extends Error {
   readonly status: number;
@@ -41,19 +42,22 @@ async function run(ctx: JobContext) {
   let language = snapshot.interview.language;
   let copy = prompts[language];
   const session = new voice.AgentSession({
-    stt: new sarvam.STT({ model: 'saaras:v3', languageCode: 'unknown', mode: 'transcribe', streaming: false }),
-    tts: new sarvam.TTS({ model: 'bulbul:v3', targetLanguageCode: language, speaker }),
+    stt: new sarvam.STT({ model: 'saaras:v3', languageCode: 'unknown', mode: 'codemix', streaming: false }),
+    tts: new sarvam.TTS({ model: 'bulbul:v3', targetLanguageCode: speechLanguage(language), speaker }),
     vad: ctx.proc.userData.vad as VAD,
-    turnHandling: { turnDetection: 'vad', endpointing: { minDelay: 900, maxDelay: 3000 }, interruption: { mode: 'vad' } },
+    turnHandling: {
+      turnDetection: 'vad', endpointing: { minDelay: 900, maxDelay: 3000 },
+      interruption: { mode: 'vad', minDuration: 800, falseInterruptionTimeout: 1600, resumeFalseInterruption: true },
+    },
     transcriptionTimeout: 5000,
-    userAwayTimeout: 25,
   });
-  let stage: 'consent' | 'question' | 'summary' = 'consent';
+  let stage: 'consent' | 'question' | 'summary' = snapshot.consented ? 'question' : 'consent';
   let prompt = copy.consent(proxy, snapshot.subject, spokenNames[language][speaker]);
   let activeField: Field | undefined;
   let summaryDelivered = -1;
   let closing = false;
   let processing = false;
+  let speech: voice.SpeechHandle | undefined;
   const lifetime = new AbortController();
   const status = (value: string) => api('/status', { status: value });
   const attrs = (values: Record<string, string>) => {
@@ -62,19 +66,20 @@ async function run(ctx: JobContext) {
   function speak(text: string, newPrompt = true) {
     if (newPrompt) prompt = text;
     attrs({ prompt: text, language, question: activeField ? labels[activeField] : '' });
-    return session.say(text, { addToChatCtx: false });
+    speech = session.say(text, { addToChatCtx: false, allowInterruptions: !closing });
+    return speech;
   }
   function next(prefix = '') {
     activeField = missingFields(snapshot.answers)[0];
     if (activeField) {
       stage = 'question';
-      const question = questionFor(language, activeField, snapshot.headName, snapshot.subjectIsHead, proxy, snapshot.subject);
+      const question = questionFor(language, activeField, snapshot.headName, proxy, snapshot.subject);
       speak(prefix + (snapshot.answers[activeField]?.state === 'conflict' ? copy.conflict : '') + question);
     } else {
       stage = 'summary';
       summaryDelivered = -1;
       const revision = snapshot.revision;
-      speak(prefix + readBack(language, snapshot.answers)).addDoneCallback(handle => {
+      speak(prefix + readBack(language, snapshot.answers, { proxy, subject: snapshot.subject, headName: snapshot.headName })).addDoneCallback(handle => {
         if (!handle.interrupted && stage === 'summary' && revision === snapshot.revision) summaryDelivered = revision;
       });
     }
@@ -95,45 +100,47 @@ async function run(ctx: JobContext) {
       processing = true;
       attrs({ interviewState: 'processing' });
       try {
-        snapshot = await api<InterviewState>();
-        await api('/budget', {});
+        [snapshot] = await Promise.all([api<InterviewState>(), api('/budget', {})]);
         const result = await interpret({
-          transcript, language, subject: snapshot.subject, proxy, stage, prompt, answers: snapshot.answers,
+          transcript, language, subject: snapshot.subject, proxy, stage, activeField, prompt, answers: snapshot.answers,
         }, AbortSignal.any([lifetime.signal, AbortSignal.timeout(14_000)]));
         let switched = '';
         if (result.switchLanguage && result.switchLanguage !== language && result.intent !== 'end' &&
           !(stage === 'consent' && result.intent === 'decline')) {
           const target = result.switchLanguage;
-          await this.updateOptions({ tts: new sarvam.TTS({ model: 'bulbul:v3', targetLanguageCode: target, speaker }) });
+          await this.updateOptions({ tts: new sarvam.TTS({ model: 'bulbul:v3', targetLanguageCode: speechLanguage(target), speaker }) });
           await api('/language', { language: target });
           language = target;
           copy = prompts[language];
           switched = copy.switched;
           if (stage === 'consent') prompt = copy.consent(proxy, snapshot.subject, spokenNames[language][speaker]);
         }
+        const clarification = activeField && clarificationFor(language, activeField);
         if (result.intent === 'end' || stage === 'consent' && result.intent === 'decline') {
           close('incomplete');
         } else if (stage === 'consent' && result.intent !== 'agree') {
           speak(switched + prompt, false);
-        } else if (result.intent === 'clarify' && !switched && activeField === 'education') {
-          speak(copy.educationHelp);
         } else if (result.intent === 'repeat' && !switched) {
           if (stage === 'summary') next();
           else speak(prompt);
         } else {
+          const answers = stage === 'consent' ? result.answers.filter(answer => answer.field !== 'fullName') : result.answers;
           if (stage === 'consent') {
-            stage = 'question';
             await status('interviewing');
+            stage = 'question';
           }
-          if (result.answers.length) {
+          if (answers.length) {
             const turn = await api<{ member: Member }>('/turn', {
-              turnId: randomUUID(), revision: snapshot.revision, transcript, answers: result.answers,
+              turnId: randomUUID(), revision: snapshot.revision, transcript, answers,
             });
             snapshot = { ...snapshot, answers: turn.member.answers, revision: turn.member.revision,
               subject: String(turn.member.answers.fullName?.value ?? snapshot.subject) };
           }
+          const pendingField = missingFields(snapshot.answers)[0];
           if (stage === 'summary' && result.intent === 'agree' && !switched && summaryDelivered === snapshot.revision &&
             !missingFields(snapshot.answers).length) close('completed');
+          else if (stage === 'question' && activeField === pendingField && clarification && !switched &&
+            (result.intent === 'clarify' || activeField === 'birthplace' && snapshot.answers.birthplace?.state !== 'conflict')) speak(clarification);
           else next(switched);
         }
       } catch (error) {
@@ -156,23 +163,17 @@ async function run(ctx: JobContext) {
   await ctx.connect();
   await ctx.waitForParticipant(snapshot.participant);
   await session.start({
-    agent: new InterviewAgent({ instructions: 'Collect fictional questionnaire answers.' }), room: ctx.room,
+    agent: new InterviewAgent({ instructions: 'Collect household questionnaire answers in the respondent’s language.' }), room: ctx.room,
     inputOptions: { participantIdentity: snapshot.participant, closeOnDisconnect: false }, outputOptions: { transcriptionEnabled: false }, record: false,
   });
   session.on(voice.AgentSessionEventTypes.AgentStateChanged, event => attrs({
     interviewState: event.newState === 'thinking' ? 'processing' : event.newState,
   }));
-  session.on(voice.AgentSessionEventTypes.UserTranscriptionTimeout, () => {
-    if (!processing && !closing) speak(copy.retry, false);
-  });
-  session.on(voice.AgentSessionEventTypes.UserStateChanged, event => {
-    if (event.newState === 'away' && !processing && !closing) speak(prompt, false);
-  });
   session.on(voice.AgentSessionEventTypes.Error, event => {
     if (event.error.recoverable || closing) return;
     closing = true;
-    attrs({ interviewState: 'error' });
-    void status('error').catch(() => {}).finally(() => ctx.shutdown('Provider unavailable'));
+    attrs({ interviewState: 'reconnecting' });
+    void status('disconnected').catch(() => {}).finally(() => ctx.shutdown('Provider unavailable'));
   });
   ctx.room.on('participantDisconnected', person => {
     if (!closing && person.identity === snapshot.participant) void status('disconnected').catch(() => {});
@@ -180,17 +181,23 @@ async function run(ctx: JobContext) {
   ctx.room.on('participantConnected', person => {
     if (!closing && person.identity === snapshot.participant) {
       void status(stage === 'consent' ? 'connected' : 'interviewing').catch(() => {});
-      speak(prompt, false);
+      if (!processing && (!speech || speech.done())) {
+        if (stage === 'summary') next();
+        else speak(prompt, false);
+      }
     }
   });
   ctx.room.localParticipant?.registerRpcMethod('repeat', async call => {
-    if (call.callerIdentity === snapshot.participant && !closing && !processing) {
+    if (call.callerIdentity === snapshot.participant && !closing && !processing && (!speech || speech.done())) {
       if (stage === 'summary') next();
       else speak(prompt, false);
     }
     return '';
   });
-  speak(prompt);
+  if (snapshot.consented) {
+    await status('interviewing');
+    next();
+  } else speak(prompt);
 }
 
 export default defineAgent({

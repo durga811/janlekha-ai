@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, CircleStop, Cloud, Mic, RotateCw, Sparkles } from 'lucide-react';
-import { choices, displayValue, fields, labels, missingFields, recordedTranscriptLimit, recordingLimitSeconds, unusualAge } from '../shared/schema.ts';
-import type { Field, Interview, Member, RecordingPreview, RecordingProgress } from '../shared/schema.ts';
+import { choices, displayValue, fields, labels, missingFields, recordedTranscriptLimit, recordingLimitSeconds, unusualAge, validators } from '../shared/schema.ts';
+import type { Answers, Field, Interview, Member, RecordingPreview, RecordingProgress } from '../shared/schema.ts';
 import { messageOf, request } from './api.ts';
+import { TimerChip } from './timer.tsx';
 
 type Edit = { value: string | number | null; disposition: 'answer' | 'declined' | 'unknown' };
 type Patch = Partial<Record<Field, Edit>>;
+const reviewValue = (field: Field, answer: Edit) => answer.disposition === 'answer' ? displayValue(field, answer.value) : 'Not collected';
 
 const scheduledLanguages = [
   'Assamese', 'Bengali', 'Bodo', 'Dogri', 'Gujarati', 'Hindi', 'Kannada', 'Kashmiri',
@@ -23,21 +25,34 @@ export function AnswerForm({ member, readonly, review, refresh, next }: {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [online, setOnline] = useState(navigator.onLine);
+  const mounted = useRef(true);
   const dirty = Object.keys(patch).length > 0;
   const stale = dirty && revision !== member.revision;
   const disabled = readonly || Boolean(member.interview?.active);
-  const issues = Object.values(member.answers).some(answer => answer.disposition !== 'answer') || unusualAge(member.answers.age);
+  const draft: Answers = { ...member.answers };
+  for (const field of fields) {
+    const edit = patch[field];
+    if (!edit) continue;
+    if (edit.value === null && edit.disposition === 'answer') delete draft[field];
+    else draft[field] = { ...edit, state: 'confirmed', source: 'manual' };
+  }
+  const blankFields = fields.filter(field => !draft[field]);
+  const unresolved = missingFields(draft).some(field => Boolean(draft[field]));
+  const needsAcknowledgment = blankFields.length > 0 ||
+    Object.values(draft).some(answer => answer.disposition !== 'answer') || unusualAge(draft.age);
   useEffect(() => {
+    mounted.current = true;
     const update = () => setOnline(navigator.onLine);
     window.addEventListener('online', update);
     window.addEventListener('offline', update);
-    return () => { window.removeEventListener('online', update); window.removeEventListener('offline', update); };
+    return () => { mounted.current = false; window.removeEventListener('online', update); window.removeEventListener('offline', update); };
   }, []);
   useEffect(() => { setReviewed(false); }, [member.revision]);
 
   function change(field: Field, value: Edit['value'], disposition: Edit['disposition'] = 'answer') {
     if (!dirty) setRevision(member.revision);
     setPatch(current => ({ ...current, [field]: { value, disposition } }));
+    setReviewed(false);
     setError('');
     setFeedback('');
   }
@@ -45,21 +60,25 @@ export function AnswerForm({ member, readonly, review, refresh, next }: {
     setBusy(true); setError(''); setFeedback('');
     try {
       let latest = member;
-      if (dirty) {
-        latest = await request<Member>('/members/' + member.id, 'PATCH', { revision, answers: patch });
+      const updates = { ...patch };
+      if (approve && reviewed) {
+        for (const field of blankFields) updates[field] = { value: null, disposition: 'unknown' };
+      }
+      if (Object.keys(updates).length) {
+        latest = await request<Member>('/members/' + member.id, 'PATCH', { revision: dirty ? revision : member.revision, answers: updates });
         setPatch({});
         await refresh();
       }
       if (approve) {
         await request('/members/' + member.id + '/approve', 'POST', { revision: latest.revision, reviewed });
         await refresh();
-        next();
+        if (mounted.current) next();
       } else setFeedback('Saved to server');
     } catch (error) { setError(messageOf(error)); }
     finally { setBusy(false); }
   }
   return <section className="card form-card">
-    <div className="section-head"><div><h3>{review ? 'Review answers' : 'Questionnaire'}</h3><p>{review ? 'Check each answer against what the member reported.' : 'Enter the seven sample answers, or edit answers captured by AI.'}</p></div></div>
+    <div className="section-head"><div><h3>{review ? 'Review answers' : 'Questionnaire'}</h3><p>{review ? 'Check each answer against what the member reported.' : 'Enter sample household details using English letters.'}</p></div></div>
     {disabled && !readonly && <p className="notice">An interview is active for this member. End it to edit or approve these answers.</p>}
     <form onSubmit={event => { event.preventDefault(); void save(false); }}>
       <fieldset disabled={disabled || busy}>
@@ -67,30 +86,29 @@ export function AnswerForm({ member, readonly, review, refresh, next }: {
           {fields.map(field => {
             const saved = member.answers[field];
             const entry = patch[field];
-            const value = entry ? entry.value : saved?.value ?? null;
-            const disposition = entry?.disposition ?? saved?.disposition ?? 'answer';
+            const value = draft[field]?.value ?? null;
+            const disposition = draft[field]?.disposition ?? 'answer';
             const options = choices[field as keyof typeof choices];
+            const rosterHead = field === 'relationship' && member.role === 'Head' && value === 'head';
+            const answered = disposition === 'answer' && value !== null && (field !== 'birthplace' || validators.birthplace.safeParse(value).success);
             return <div className={'form-field ' + (saved?.state === 'conflict' && !entry ? 'conflict-field' : '')} key={field}>
               <label htmlFor={field}>{labels[field]}</label>
-              {disposition !== 'answer' ? <div className="declined-input">{displayValue(field, value, disposition)}</div> : options ?
-                <select id={field} value={String(value ?? '')} onChange={e => change(field, e.target.value || null)}>
+              {options ?
+                <select id={field} disabled={rosterHead} value={String(value ?? '')} onChange={e => change(field, e.target.value || null)}>
                   <option value="">Select an answer</option>{Object.entries(options).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
                 </select> :
                 <input id={field} list={field === 'motherTongue' ? 'tongues' : undefined} type={field === 'age' ? 'number' : 'text'}
                   min={field === 'age' ? 0 : undefined} max={field === 'age' ? 120 : undefined} maxLength={field === 'motherTongue' ? 80 : 100} value={value ?? ''}
                   onChange={e => change(field, e.target.value === '' ? null : field === 'age' ? e.target.valueAsNumber : e.target.value)} placeholder={field === 'age' ? 'e.g. 45' : 'Enter answer'} />}
-              {!readonly && <select className="disposition" aria-label={labels[field] + ' response status'} value={disposition}
-                onChange={e => change(field, null, e.target.value as Edit['disposition'])}>
-                <option value="answer">Answer</option><option value="unknown">Unknown</option><option value="declined">Declined</option>
-              </select>}
               {saved?.state === 'conflict' && !entry && saved.alternative && <div className="notice warning">
                 <b>Conflicting answers</b>
                 <div className="actions">
-                  <button type="button" onClick={() => change(field, saved.value, saved.disposition)}>Keep {displayValue(field, saved.value, saved.disposition)}</button>
-                  <button type="button" onClick={() => change(field, saved.alternative!.value, saved.alternative!.disposition)}>Use {displayValue(field, saved.alternative.value, saved.alternative.disposition)}</button>
+                  <button type="button" onClick={() => change(field, saved.value, saved.disposition)}>Keep {reviewValue(field, saved)}</button>
+                  <button type="button" onClick={() => change(field, saved.alternative!.value, saved.alternative!.disposition)}>Use {reviewValue(field, saved.alternative)}</button>
                 </div>
               </div>}
-              {!entry && <small>{!saved ? 'Unanswered' : saved.state === 'proposed' ? 'AI captured · Review' : saved.source === 'recorded' ? 'Recorded · Verified' : 'Saved'}{field === 'age' && unusualAge(saved) ? ' · Verify unusual age' : ''}</small>}
+              <small className="field-status" data-answered={answered || undefined}>{answered ? 'Answered' : 'Not collected'}
+                {field === 'age' && unusualAge(draft.age) ? ' · Verify unusual age' : ''}</small>
             </div>;
           })}
         </div>
@@ -98,10 +116,13 @@ export function AnswerForm({ member, readonly, review, refresh, next }: {
           {scheduledLanguages.map(language => <option key={language} value={language} />)}
           <option value="English" />
         </datalist>
-        {review && issues && <label className="check"><input type="checkbox" checked={reviewed} onChange={e => setReviewed(e.target.checked)} /> I reviewed unknown, declined and unusual answers.</label>}
+        {review && !readonly && needsAcknowledgment && <label className="check">
+          <input type="checkbox" checked={reviewed} onChange={e => setReviewed(e.target.checked)} />
+          {blankFields.length ? 'I reviewed the answers. Leave blank fields as not collected.' : 'I reviewed the uncollected fields and any unusual answers.'}
+        </label>}
         {!readonly && <div className="actions form-actions">
           <button className={review ? '' : 'primary'} type="submit" disabled={!dirty || stale || !online}><Cloud size={16} /> Save answers</button>
-          {review && <button className="primary" type="button" disabled={stale || !online || (!dirty && missingFields(member.answers).length > 0) || issues && !reviewed} onClick={() => void save(true)}><Check size={17} /> Approve member &amp; next</button>}
+          {review && <button className="primary" type="button" disabled={stale || !online || unresolved || needsAcknowledgment && !reviewed} onClick={() => void save(true)}><Check size={17} /> Approve member &amp; next</button>}
         </div>}
       </fieldset>
     </form>
@@ -154,7 +175,7 @@ export function Recorder({ interview, member, close }: { interview: Interview; m
         if (progress.status === 'ready') accept(progress.preview);
         else if (progress.status === 'idle') setStage('ready');
         else if (stage === 'checking') setStage('processing');
-        else timer = setTimeout(() => void check(), 5000);
+        else timer = setTimeout(() => void check(), 2000);
       } catch (error) {
         if (probe.signal.aborted) return;
         setError(messageOf(error));
@@ -258,9 +279,9 @@ export function Recorder({ interview, member, close }: { interview: Interview; m
   const busy = ['checking', 'starting', 'uploading', 'processing', 'extracting', 'applying', 'cancelling'].includes(stage);
   return <section className="card">
     <h3>Record and auto-fill</h3>
-    <p>Record up to 15 minutes for {member.name}. Introduce the respondent before you begin.</p>
-    {stage === 'ready' && <label className="check"><input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)} /> The member or authorized proxy agrees to send audio to Sarvam and its transcript to Gemini.</label>}
-    {stage === 'recording' && <p className="notice recording" aria-live="off"><span /> Recording · {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')} / 15:00</p>}
+    <p>Record up to 15 minutes for {member.name} using sample household details. Introduce the respondent before you begin.</p>
+    {stage === 'ready' && <label className="check"><input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)} /> I have permission to record and transcribe this interview.</label>}
+    {stage === 'recording' && <TimerChip phase="recording" label="Recording" seconds={seconds} limit={recordingLimitSeconds} urgent={recordingLimitSeconds - seconds <= 60} />}
     {stage === 'uploading' && <p role="status">Uploading the recording…</p>}
     {stage === 'processing' && <p role="status">Transcribing and extracting answers… You can work on other members while this processes.</p>}
     {stage === 'extracting' && <p role="status">Extracting answers from the updated transcript…</p>}
@@ -274,8 +295,8 @@ export function Recorder({ interview, member, close }: { interview: Interview; m
       {result.answers.length === 0 && !result.extractionError && <p>No clear respondent answers found. Edit the transcript or enter answers manually.</p>}
       {result.answers.map(item => <label className="check" key={item.field}>
         <input type="checkbox" disabled={busy} checked={Boolean(selected[item.field])} onChange={e => setSelected(current => ({ ...current, [item.field]: e.target.checked }))} />
-        <span>{labels[item.field]} · <strong>{displayValue(item.field, item.value, item.disposition)}</strong>
-          {member.answers[item.field] && <small>Replace saved answer “{displayValue(item.field, member.answers[item.field]!.value, member.answers[item.field]!.disposition)}”</small>}</span>
+        <span>{labels[item.field]} · <strong>{reviewValue(item.field, item)}</strong>
+          {member.answers[item.field] && <small>Replace saved answer “{reviewValue(item.field, member.answers[item.field]!)}”</small>}</span>
       </label>)}
     </div>}
     <div className="actions">

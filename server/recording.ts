@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { recordedTranscriptLimit } from '../shared/schema.ts';
+import { recordedTranscriptLimit, speechLanguage } from '../shared/schema.ts';
 import type { Language } from '../shared/schema.ts';
 import { sarvam } from './providers.ts';
 import { AppError, requireThat } from './store.ts';
@@ -23,7 +23,7 @@ const transcriptFile = z.object({
 
 function valid<T>(schema: z.ZodType<T>, response: unknown): T {
   const parsed = schema.safeParse(response);
-  requireThat(parsed.success, 502, 'Sarvam returned an unexpected recording result. Try again.');
+  requireThat(parsed.success, 502, 'Could not read the recording result. Try again.');
   return parsed.data;
 }
 
@@ -46,12 +46,13 @@ async function storage(url: string, upload?: { audio: Blob; azure: boolean }) {
 
 export async function startRecordingJob(audio: Blob, filename: string, language: Language) {
   const job = valid(z.object({ job_id: z.string() }), await sarvam(batchPath, JSON.stringify({
-    job_parameters: { model: 'saaras:v4', mode: 'transcribe', language_code: language, with_diarization: true, num_speakers: 2 },
+    job_parameters: { model: 'saaras:v4', mode: language === 'hi-IN-x-hinglish' ? 'codemix' : 'transcribe',
+      language_code: speechLanguage(language), with_diarization: true, num_speakers: 2 },
   })));
   const upload = valid(z.object({ upload_urls: signedLinks, storage_container_type: z.string() }),
     await sarvam(batchPath + '/upload-files', JSON.stringify({ job_id: job.job_id, files: [filename] })));
   const url = upload.upload_urls[filename]?.file_url;
-  requireThat(url, 502, 'Sarvam did not return a recording upload link. Try again.');
+  requireThat(url, 502, 'Could not start the recording upload. Try again.');
   await storage(url, { audio, azure: upload.storage_container_type.startsWith('Azure') });
   await sarvam(batchPath + '/' + encodeURIComponent(job.job_id) + '/start', '{}');
   return job.job_id;
@@ -65,7 +66,7 @@ export async function downloadRecordingTranscript(jobId: string, output: string)
   const download = valid(z.object({ download_urls: signedLinks }),
     await sarvam(batchPath + '/download-files', JSON.stringify({ job_id: jobId, files: [output] })));
   const url = download.download_urls[output]?.file_url;
-  requireThat(url, 502, 'Sarvam did not return a transcript download link. Try again.');
+  requireThat(url, 502, 'Could not retrieve the transcript. Try again.');
   const data = valid(transcriptFile, await storage(url));
   const entries = data.diarized_transcript?.entries;
   const transcript = (entries?.length
