@@ -4,6 +4,7 @@
 node_modules/
 dist/
 data/
+/pitch-deck/
 *.db
 *.db-wal
 *.db-shm
