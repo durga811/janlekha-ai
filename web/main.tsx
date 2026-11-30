@@ -3,13 +3,15 @@ import type { FormEvent, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ArrowDownRight, ArrowLeft, ArrowRight, AudioLines, CheckCircle2, ChevronDown, ChevronRight, ClipboardCheck, ClipboardList, Clock3, Copy, House, LayoutGrid, LogOut, Mic, PenLine, Plus, QrCode, RotateCw, Send, ShieldCheck, Target, Trash2, Users } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
-import { capturedCount, fields, hasCollectedAnswers, isApproved, languages } from '../shared/schema.ts';
+import { capturedCount, demoSignIn, fields, hasCollectedAnswers, isApproved, languages } from '../shared/schema.ts';
 import type { Household, Interview, Language, Member } from '../shared/schema.ts';
 import { messageOf, request, RequestError } from './api.ts';
 import type { Capabilities, Workspace } from './api.ts';
 import { AnswerForm, Recorder } from './forms.tsx';
+import type { LeaveGuard } from './forms.tsx';
 import { Brand } from './brand.tsx';
 import { TimerChip } from './timer.tsx';
+import { Dropdown } from './dropdown.tsx';
 import householdArt from './assets/household.png';
 import interviewArt from './assets/household-interview.png';
 import './styles.css';
@@ -18,14 +20,18 @@ const Citizen = lazy(() => import('./voice.tsx').then(module => ({ default: modu
 const VoiceRoom = lazy(() => import('./voice.tsx').then(module => ({ default: module.VoiceRoom })));
 
 const labels = { completed: 'Completed', review: 'Review', submit: 'Ready to submit', pending: 'Pending', progress: 'In progress' };
+const householdFilters = [{ value: 'all', label: 'All statuses' }, ...Object.entries(labels).map(([value, label]) => ({ value, label }))];
+const interviewLanguages = Object.entries(languages).map(([value, { label }]) => ({
+  value, label, lang: value === 'od-IN' ? 'or' : value === 'hi-IN' ? 'hi' : 'en',
+}));
 function needsReview(member: Member) {
   return !isApproved(member) && !member.interview?.active &&
     (capturedCount(member.answers) === fields.length || Object.values(member.answers).some(answer => answer.state === 'conflict'));
 }
 function householdStatus(household: Household): keyof typeof labels {
   if (household.submittedAt) return 'completed';
-  if (household.members.some(member => needsReview(member) || member.interview?.status === 'awaiting_apply')) return 'review';
-  if (household.members.length && household.members.every(member => isApproved(member) && !member.interview?.active)) return 'submit';
+  if (household.members.some(member => needsReview(member) || member.interview?.status === 'awaiting_apply' && member.interview.active)) return 'review';
+  if (household.members.some(member => member.answers.relationship?.value === 'head') && household.members.every(member => isApproved(member) && !member.interview?.active)) return 'submit';
   return household.members.some(member => member.interview?.active || hasCollectedAnswers(member)) ? 'progress' : 'pending';
 }
 const sessionLabels: Record<Interview['status'], string> = {
@@ -33,7 +39,6 @@ const sessionLabels: Record<Interview['status'], string> = {
   completed: 'Completed', incomplete: 'Incomplete', expired: 'Expired', revoked: 'Revoked', error: 'Provider error',
   processing: 'Processing recording', awaiting_apply: 'Ready to apply',
 };
-const methodLabels = { qr: 'QR interview', live: 'Live AI', recorded: 'Recorded interview' };
 function collectionStatus(member: Member) {
   const session = member.interview;
   if (session?.active) {
@@ -56,8 +61,8 @@ function CensusPhase() {
 }
 
 function Login({ done }: { done: () => Promise<void> }) {
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
+  const [email, setEmail] = useState<string>(demoSignIn);
+  const [password, setPassword] = useState<string>(demoSignIn);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   async function submit(event: FormEvent) {
@@ -89,7 +94,7 @@ function Login({ done }: { done: () => Promise<void> }) {
     </div>
     <div className="login-box"><form className="card" onSubmit={submit}>
       <div className="tile"><ShieldCheck size={22} /></div>
-      <h2>Enumerator sign in</h2><p>Sign in to open your assigned households.</p>
+      <h2>Enumerator sign in</h2><p>Use the prefilled demo account to open sample households.</p>
       <label className="form-field">Email address<input type="email" autoComplete="username" value={email} onChange={e => setEmail(e.target.value)} required /></label>
       <label className="form-field">Password<input autoComplete="current-password" type="password" value={password} onChange={e => setPassword(e.target.value)} required /></label>
       <button className="primary full" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}<ArrowRight size={18} /></button>
@@ -119,9 +124,7 @@ function Dashboard({ workspace, open }: { workspace: Workspace; open: (id: strin
     </div>
     <section className="card household-table">
       <header className="section-head"><div><h2>Assigned households</h2><p>Select a household to collect or review answers.</p></div>
-        <select aria-label="Filter households" value={filter} onChange={e => setFilter(e.target.value as typeof filter)}>
-          <option value="all">All statuses</option>{Object.entries(labels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-        </select>
+        <Dropdown label="Filter households" options={householdFilters} value={filter} onChange={value => setFilter(value as typeof filter)} />
       </header>
       <div className="table-heading"><span>Household</span><span>Members</span><span>Status</span><span /></div>
       {visible.map(h => {
@@ -155,13 +158,12 @@ function CollectionMethods({ member, capabilities, language, setLanguage, proxy,
   proxy: boolean; setProxy: (value: boolean) => void; busy: boolean; onChoose: (method: Method) => void;
 }) {
   const child = member.minor || typeof member.answers.age?.value === 'number' && member.answers.age.value < 18;
-  const langTag = (id: string) => id === 'od-IN' ? 'or' : id.slice(0, 2);
   return <>
-    <label className="form-field interview-language">Interview language
-      <select lang={langTag(language)} value={language} disabled={busy} onChange={e => setLanguage(e.target.value as Language)}>
-        {Object.entries(languages).map(([key, value]) => <option key={key} value={key} lang={langTag(key)}>{value.label}</option>)}
-      </select>
-    </label>
+    <div className="form-field interview-language">
+      <label htmlFor="interview-language">Interview language</label>
+      <Dropdown id="interview-language" label="Interview language" options={interviewLanguages} value={language} disabled={busy}
+        onChange={value => setLanguage(value as Language)} />
+    </div>
     <label className="check"><input type="checkbox" checked={proxy} disabled={busy} onChange={e => setProxy(e.target.checked)} /> An authorized adult is answering for this member.</label>
     {child && <p className="notice">This member needs an adult proxy for voice or recorded interviews.</p>}
     <div className="method-grid">
@@ -170,22 +172,27 @@ function CollectionMethods({ member, capabilities, language, setLanguage, proxy,
       <button onClick={() => onChoose('recorded')} disabled={busy || !capabilities.recording || child && !proxy}><span className="tile"><AudioLines size={19} /></span><span><strong>Record and auto-fill</strong><small>Extract answers from a clip</small></span><ArrowDownRight size={16} /></button>
       <button onClick={() => onChoose('manual')} disabled={busy}><span className="tile"><PenLine size={18} /></span><span><strong>Manual entry</strong><small>Type or select answers</small></span><ArrowDownRight size={16} /></button>
     </div>
-    {!capabilities.voice && <p className="subtle">Live voice and QR interviews are currently unavailable.</p>}
+    {!capabilities.voice && !capabilities.recording && <p className="subtle">Voice and recording need provider keys. Manual entry is available.</p>}
+    {!capabilities.voice && capabilities.recording && <p className="subtle">Live and QR interviews need voice provider keys.</p>}
+    {capabilities.voice && !capabilities.recording && <p className="subtle">Recording needs provider keys.</p>}
   </>;
 }
-type Panel = 'methods' | 'manual' | 'review' | 'qr' | 'live' | 'recorded';
-function HouseholdView({ household, capabilities, refresh, back, openReview, invitations }: {
+type MemberPanel = 'methods' | 'answers';
+function shortName(name: string) {
+  const nickname = name.trim();
+  return /^member\s+\S+$/i.test(nickname) ? nickname : nickname.split(/\s+/)[0];
+}
+
+function HouseholdView({ household, capabilities, refresh, back, openReview, invitations, leaveGuard, canLeave, onSave }: {
   household: Household; capabilities: Capabilities; refresh: () => Promise<void>; back: () => void; openReview: boolean;
-  invitations: Map<string, string>;
+  invitations: Map<string, string>; leaveGuard: LeaveGuard; canLeave: () => boolean; onSave: (member: Member) => void;
 }) {
-  const firstReview = openReview && household.members.find(needsReview);
-  const firstRecording = openReview && !firstReview && household.members.find(member => member.interview?.active && member.interview.status === 'awaiting_apply');
-  const [selected, setSelected] = useState(firstReview ? firstReview.id : firstRecording ? firstRecording.id : household.members[0]?.id);
-  const [panel, setPanel] = useState<Panel>(firstReview ? 'review' : firstRecording ? 'recorded' : 'methods');
+  const [selected, setSelected] = useState(() => (openReview && (household.members.find(needsReview) ||
+    household.members.find(person => person.interview?.active && person.interview.status === 'awaiting_apply')) || household.members[0])?.id);
+  const [panel, setPanel] = useState<MemberPanel>();
   const [language, setLanguage] = useState<Language>('en-IN');
   const [proxy, setProxy] = useState(false);
-  const [visibleQr, setVisibleQr] = useState<string>();
-  const [inlineMember, setInlineMember] = useState<string>();
+  const [hiddenQrs, setHiddenQrs] = useState<ReadonlySet<string>>(() => new Set());
   const [add, setAdd] = useState(false);
   const [nickname, setNickname] = useState('');
   const [newHead, setNewHead] = useState(false);
@@ -193,43 +200,52 @@ function HouseholdView({ household, capabilities, refresh, back, openReview, inv
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const collectionPanel = useRef<HTMLDivElement>(null);
+  const tabs = useRef<HTMLDivElement>(null);
 
   const member = household.members.find(person => person.id === selected) || household.members[0];
-  const session = member?.interview;
-  const active = session?.active;
+  const session = member?.interview?.active ? member.interview : undefined;
   const approved = household.members.filter(isApproved).length;
-  const collected = household.members.filter(m => capturedCount(m.answers) === fields.length).length;
+  const collected = household.members.filter(person => capturedCount(person.answers) === fields.length).length;
   const readonly = Boolean(household.submittedAt);
-  const ready = household.members.length > 0 && approved === household.members.length && !household.members.some(m => m.interview?.active);
-  const head = household.members.find(m => m.answers.relationship?.value === 'head') ??
-    household.members.find(m => m.role === 'Head' && m.answers.relationship?.value == null);
-  function openPanel(view: Panel) {
-    setPanel(view);
+  const status = householdStatus(household);
+  const ready = status === 'submit';
+  const head = household.members.find(person => person.answers.relationship?.value === 'head') ??
+    household.members.find(person => person.role === 'Head' && person.answers.relationship?.value == null);
+  const hasHead = head?.answers.relationship?.value === 'head';
+  const view = session?.mode ?? (readonly ? 'answers' : panel ??
+    (member && (hasCollectedAnswers(member) || isApproved(member)) ? 'answers' : 'methods'));
+  const pendingQr = session?.mode === 'qr' && session.status === 'invited' ? session : undefined;
+  const qrLink = pendingQr && !hiddenQrs.has(pendingQr.id) ? invitations.get(pendingQr.id) : undefined;
+
+  useEffect(() => {
+    const strip = tabs.current;
+    const tab = strip?.querySelector<HTMLButtonElement>('[aria-selected="true"]');
+    if (!strip || !tab) return;
+    const container = strip.getBoundingClientRect();
+    const item = tab.getBoundingClientRect();
+    if (item.left < container.left + 4) strip.scrollLeft += item.left - container.left - 4;
+    else if (item.right > container.right - 4) strip.scrollLeft += item.right - container.right + 4;
+  }, [member?.id]);
+
+  function scrollToMember() {
     if (window.matchMedia('(max-width: 760px)').matches) {
       window.requestAnimationFrame(() => collectionPanel.current?.scrollIntoView({ block: 'start' }));
     }
   }
   function selectMember(person: Member) {
-    if (person.id !== member?.id) {
-      setProxy(Boolean(person.interview?.proxy));
-      setLanguage(person.interview?.language || 'en-IN');
-    }
     setSelected(person.id);
-    setError('');
+    setPanel(undefined);
+    setLanguage(person.interview?.language ?? 'en-IN');
+    setProxy(Boolean(person.interview?.proxy));
     setNotice('');
+    setError('');
   }
-  function select(person: Member, view: Panel) {
-    selectMember(person);
-    setInlineMember(undefined);
-    openPanel(view);
-  }
-  function toggleMethods(person: Member) {
-    if (inlineMember === person.id) {
-      setInlineMember(undefined);
-      return;
-    }
-    selectMember(person);
-    setInlineMember(person.id);
+  function openPanel(next: MemberPanel) {
+    if (!canLeave()) return;
+    setPanel(next);
+    setNotice('');
+    setError('');
+    scrollToMember();
   }
   async function perform(action: () => Promise<void>) {
     setBusy(true); setError(''); setNotice('');
@@ -237,29 +253,29 @@ function HouseholdView({ household, capabilities, refresh, back, openReview, inv
     finally { setBusy(false); }
   }
   async function create(person: Member, mode: Interview['mode']) {
-    const inParallelView = panel === 'qr';
     await perform(async () => {
       const created = await request<{ interview: Interview; token?: string }>('/members/' + person.id + '/interviews', 'POST', { mode, language, proxy: mode !== 'qr' && proxy });
       if (created.token) {
         invitations.set(created.interview.id, location.origin + '/join#' + created.token);
-        setVisibleQr(created.interview.id);
       }
+      setPanel(undefined);
       await refresh();
-      setSelected(person.id);
-      setInlineMember(undefined);
-      if (!inParallelView || mode !== 'qr') openPanel(mode);
-      else window.requestAnimationFrame(() => document.getElementById('parallel-member-' + person.id)?.scrollIntoView({ block: 'nearest' }));
+      scrollToMember();
     });
   }
-  function renderMethods(person: Member) {
-    return <CollectionMethods member={person} capabilities={capabilities} language={language} setLanguage={setLanguage}
-      proxy={proxy} setProxy={setProxy} busy={busy} onChoose={method => {
-        if (method === 'manual') select(person, 'manual');
-        else void create(person, method);
-      }} />;
+  async function afterSession(next: MemberPanel) {
+    setPanel(next);
+    if (next === 'methods') setNotice('Session ended. Saved answers are still available.');
+    await refresh().catch(() => {});
+    scrollToMember();
   }
-  function revoke(id: string) {
-    void perform(async () => { await request('/interviews/' + id + '/end', 'POST'); await refresh(); setNotice('Session ended. Saved answers are ready to edit.'); });
+  function endQr(interview: Interview, switchMethod: boolean) {
+    if (!window.confirm('End this QR interview? Its invitation will close. Saved answers will be kept.')) return;
+    void perform(async () => {
+      await request('/interviews/' + interview.id + '/end', 'POST');
+      invitations.delete(interview.id);
+      await afterSession(switchMethod ? 'methods' : 'answers');
+    });
   }
   async function invitationLink(interview: Interview) {
     const stored = invitations.get(interview.id);
@@ -270,10 +286,14 @@ function HouseholdView({ household, capabilities, refresh, back, openReview, inv
     return link;
   }
   function showInvitation(interview: Interview) {
-    if (visibleQr === interview.id) { setVisibleQr(undefined); return; }
+    if (qrLink) { setHiddenQrs(current => new Set(current).add(interview.id)); return; }
     void perform(async () => {
       await invitationLink(interview);
-      setVisibleQr(interview.id);
+      setHiddenQrs(current => {
+        const visible = new Set(current);
+        visible.delete(interview.id);
+        return visible;
+      });
     });
   }
   function copyInvitation(interview: Interview) {
@@ -289,128 +309,125 @@ function HouseholdView({ household, capabilities, refresh, back, openReview, inv
       setNotice('Invitation link copied.');
     });
   }
-  function startReview() {
-    const person = household.members.find(needsReview)
-      || household.members.find(m => !isApproved(m) && !m.interview?.active) || member;
-    if (person) select(person, 'review');
+  function advance(approvedMember: Member) {
+    const index = household.members.findIndex(person => person.id === approvedMember.id);
+    const remaining = [...household.members.slice(index + 1), ...household.members.slice(0, index)];
+    const next = remaining.find(person => !isApproved(person) && !person.interview?.active);
+    if (next) selectMember(next);
+    setNotice(shortName(approvedMember.name) + ' approved.');
   }
+
   return <>
     <button className="text-button breadcrumb" onClick={back}><ArrowLeft size={17} /> Assigned households</button>
-    <section className="house-title"><div className="tile big"><House size={26} /></div><div><div className="kicker">{household.code}</div><h1>{household.name}</h1><p>{head ? 'Head of household · ' + (head.answers.fullName?.value ?? head.name) : 'Household roster'}</p></div>
-      <Tag tone={householdStatus(household)} label={labels[householdStatus(household)]} /></section>
+    <section className="house-title"><div className="tile big"><House size={26} /></div><div><div className="kicker">{household.code}</div><h1>{household.name}</h1></div>
+      <Tag tone={status} label={labels[status]} /></section>
     <div className="metrics">
       <Metric label="Members" value={household.members.length} icon={<Users size={21} />} />
       <Metric label="Collected" value={collected} icon={<ClipboardList size={21} />} />
       <Metric label="Approved" value={approved} icon={<ShieldCheck size={21} />} />
     </div>
     <div className="workspace-grid">
-      <aside className="card roster">
-        <div className="section-head"><div><h3>Household members</h3><p>Select one to work on.</p></div></div>
-        <div className="member-list">{household.members.map(person => <button className={'member-row ' + (member?.id === person.id ? 'selected' : '')} key={person.id} onClick={() => select(person, panel === 'review' ? 'review' : 'methods')}>
-          <span className="avatar">{person.name.trim().split(/\s+/).map(n => n[0]).slice(0, 2).join('')}</span>
-          <span><strong>{person.answers.fullName?.value ?? person.name}</strong><small>{head?.id === person.id ? 'Head · ' : ''}{collectionStatus(person).label}</small></span>
-          {isApproved(person) ? <CheckCircle2 size={17} /> : <ChevronRight size={17} />}
-        </button>)}</div>
-        {!readonly && <button className="text-button add-member" onClick={() => setAdd(!add)}><Plus size={17} /> Add member</button>}
-        {add && <form className="add-form" onSubmit={event => {
+      <section className="card roster">
+        <div className="section-head">
+          <h2>Household members</h2>
+          {!readonly && <button className="text-button" aria-expanded={add} onClick={() => setAdd(!add)}><Plus size={17} /> Add member</button>}
+        </div>
+        <div className="member-list" ref={tabs} role="tablist" aria-label="Household members">
+          {household.members.map((person, index) => {
+            const status = collectionStatus(person);
+            const current = member?.id === person.id;
+            return <button className="member-tab" role="tab" key={person.id} id={'member-tab-' + person.id}
+              aria-controls="member-work" aria-selected={current} tabIndex={current ? 0 : -1} disabled={busy}
+              onClick={() => { if (!current && canLeave()) selectMember(person); }}
+              onKeyDown={event => {
+                const count = household.members.length;
+                const target = { ArrowLeft: (index + count - 1) % count, ArrowRight: (index + 1) % count, Home: 0, End: count - 1 }[event.key];
+                if (target === undefined) return;
+                event.preventDefault();
+                if (target === index || !canLeave()) return;
+                selectMember(household.members[target]);
+                tabs.current?.querySelectorAll('button')[target]?.focus({ preventScroll: true });
+              }}>
+              <span className="member-tab-name"><strong>{shortName(person.name)}</strong>{head?.id === person.id && <span className="head-badge">Head</span>}</span>
+              <Tag tone={status.tone} label={status.label} />
+            </button>;
+          })}
+        </div>
+        {add && !readonly && <form className="add-form" onSubmit={event => {
           event.preventDefault();
+          if (!canLeave()) return;
           void perform(async () => {
             const result = await request<{ id: string }>('/households/' + household.id + '/members', 'POST', { nickname, head: !head && newHead });
-            await refresh(); setSelected(result.id); setPanel('methods'); setAdd(false); setNickname(''); setNewHead(false);
+            await refresh();
+            setSelected(result.id); setPanel(undefined); setLanguage('en-IN'); setProxy(false); setAdd(false); setNickname(''); setNewHead(false);
           });
         }}>
           <label className="form-field">Nickname or short name<input value={nickname} onChange={e => setNickname(e.target.value)} maxLength={60} required /></label>
-          <label className="check"><input type="checkbox" checked={!head && newHead} disabled={Boolean(head)} onChange={e => setNewHead(e.target.checked)} /> Head of household</label>
-          {head && <small>{head.answers.fullName?.value ?? head.name} is marked as head of household.</small>}
+          {!head && <label className="check"><input type="checkbox" checked={newHead} onChange={e => setNewHead(e.target.checked)} /> Head of household</label>}
           <button className="primary" disabled={busy}>Confirm add member</button>
         </form>}
-        <div className="roster-actions">
-          {!readonly && <button className="full" onClick={startReview}><ClipboardCheck size={17} /> Review and approve</button>}
-          <button className="full" onClick={() => { openPanel('qr'); setError(''); }}><QrCode size={17} /> Parallel interviews</button>
-        </div>
-      </aside>
-      <div className="member-work" ref={collectionPanel}>
+      </section>
+      <div className="member-work" ref={collectionPanel} id="member-work" role={member ? 'tabpanel' : undefined}
+        aria-labelledby={member ? 'member-tab-' + member.id : undefined}>
         {error && <p className="notice error" role="alert">{error}</p>}
         {notice && <p className="notice" role="status">{notice}</p>}
-        {member && panel !== 'qr' && <div className="member-heading"><div>{head?.id === member.id && <div className="kicker">Head of household</div>}<h2>{member.answers.fullName?.value ?? member.name}</h2></div>
-          {panel !== 'methods' && <button className="text-button" onClick={() => setPanel('methods')}><ArrowLeft size={16} /> Other collection methods</button>}
+        {member && !session && !readonly && (view === 'answers' || hasCollectedAnswers(member)) && <div className="member-heading">
+          {view === 'answers' && <button className="text-button" onClick={() => openPanel('methods')}><ArrowLeft size={16} /> Other collection methods</button>}
+          {view === 'methods' && hasCollectedAnswers(member) && <button className="text-button" onClick={() => openPanel('answers')}><ClipboardCheck size={17} /> {isApproved(member) ? 'View answers' : 'Review answers'}</button>}
         </div>}
-        {panel === 'methods' && member && !readonly && <>
-          {session?.active ? <section className="card active-session">
-            <div><h3>{session.mode === 'qr' ? 'QR interview' : session.mode === 'live' ? 'Live AI interview' : 'Recorded interview'}</h3>
-              <p>{sessionLabels[session.status]} · {languages[session.language].name}</p></div>
-            {session.mode === 'qr' && <InterviewCountdown interview={session} />}
-            <div className="actions">
-              <button className="primary" onClick={() => openPanel(session.mode)}>Open session <ArrowRight size={16} /></button>
-              <button disabled={busy} onClick={() => revoke(session.id)}>End session</button>
-            </div>
-          </section> : <section className="card methods">
+        {member && view === 'methods' && <>
+          <section className="card methods">
             <div className="section-head"><div><h3>Choose a collection method</h3><p>{capturedCount(member.answers)} of {fields.length} answers captured</p></div><Mic className="method-icon" size={21} /></div>
-            {renderMethods(member)}
-          </section>}
-          {!active && <button className="text-button danger" disabled={busy} onClick={() => {
+            <CollectionMethods member={member} capabilities={capabilities} language={language} setLanguage={setLanguage}
+              proxy={proxy} setProxy={setProxy} busy={busy} onChoose={method => {
+                if (method === 'manual') openPanel('answers');
+                else void create(member, method);
+              }} />
+          </section>
+          <button className="text-button danger" disabled={busy} onClick={() => {
             if (window.confirm('Remove ' + member.name + ' and their saved answers from this household?')) {
-              void perform(async () => { await request('/members/' + member.id, 'DELETE'); await refresh(); });
+              void perform(async () => {
+                await request('/members/' + member.id, 'DELETE');
+                const next = household.members.find(person => person.id !== member.id);
+                if (next) selectMember(next);
+                await refresh();
+              });
             }
-          }}><Trash2 size={16} /> Remove member</button>}
+          }}><Trash2 size={16} /> Remove member</button>
         </>}
-        {panel === 'qr' && <section className="card">
-          <div className="section-head"><div><h2>Parallel interviews</h2><p>Each QR code has its own call. Members can start and finish independently.</p></div><QrCode size={23} /></div>
-          {household.members.map(person => {
-            const current = person.interview?.mode === 'qr' ? person.interview : undefined;
-            const pending = current?.active && current.status === 'invited' ? current : undefined;
-            const invitation = pending && invitations.get(pending.id);
-            const showQr = Boolean(invitation && current?.id === visibleQr);
-            const status = collectionStatus(person);
-            const captured = capturedCount(person.answers);
-            const showMethods = inlineMember === person.id && !person.interview?.active;
-            const methodId = 'collection-methods-' + person.id;
-            return <div className="qr-row" key={person.id} id={'parallel-member-' + person.id}>
-              <div className="qr-details"><div><strong>{person.answers.fullName?.value ?? person.name}</strong>
-                <small>{person.interview ? methodLabels[person.interview.mode] + ' · ' + languages[person.interview.language].name + ' · ' : ''}{captured} of {fields.length} captured</small>
-                {current && !current.active && <small>QR {sessionLabels[current.status].toLowerCase()}</small>}</div>
-                <Tag tone={status.tone} label={status.label} />
-              </div>
-              {current?.active && <InterviewCountdown interview={current} />}
-              {!readonly && <div className="actions">
-                {pending && <>
-                  <button aria-expanded={showQr} disabled={busy} onClick={() => showInvitation(pending)}><QrCode size={16} /> {showQr ? 'Hide QR' : 'Show QR'}</button>
-                  <button disabled={busy} onClick={() => copyInvitation(pending)}><Copy size={16} /> Copy link</button>
-                </>}
-                {current?.active && <button disabled={busy} onClick={() => revoke(current.id)}>Revoke</button>}
-                {person.interview?.active && person.interview.mode !== 'qr' &&
-                  <button onClick={() => select(person, person.interview!.mode)}>{person.interview.status === 'awaiting_apply' ? 'Review recording' : 'Open session'}</button>}
-                {!person.interview?.active && (hasCollectedAnswers(person) || isApproved(person)) &&
-                  <button onClick={() => select(person, isApproved(person) ? 'manual' : 'review')}>{isApproved(person) ? 'View answers' : 'Review answers'}</button>}
-                {!person.interview?.active && !isApproved(person) && <button className={showMethods ? 'expanded-method' : ''} disabled={busy}
-                  aria-expanded={showMethods} aria-controls={methodId} onClick={() => toggleMethods(person)}>{showMethods ? 'Hide methods' : 'Choose method'}</button>}
-              </div>}
-              {showMethods && !readonly && <div className="inline-methods" id={methodId} role="group" aria-label={'Collection methods for ' + person.name}>
-                {renderMethods(person)}
-              </div>}
-              {showQr && invitation && <div className="qr-code"><QRCodeSVG value={invitation} level="M" size={164} marginSize={3} title="Member interview invitation" /></div>}
-            </div>;
-          })}
+        {member && session?.mode === 'qr' && <section className="card">
+          <div className="section-head"><div><h3>QR interview</h3><p>{collectionStatus(member).label} · {languages[session.language].name}</p></div><QrCode size={23} /></div>
+          <InterviewCountdown interview={session} />
+          {qrLink && <div className="qr-code"><QRCodeSVG value={qrLink} level="M" size={164} marginSize={3} title="Member interview invitation" /></div>}
+          <p className="subtle">You can open another member’s tab while this interview is active. Switching this member’s collection method ends their QR session.</p>
+          <div className="actions">
+            {pendingQr && <>
+              <button className="primary" aria-expanded={Boolean(qrLink)} disabled={busy} onClick={() => showInvitation(pendingQr)}><QrCode size={16} /> {qrLink ? 'Hide QR' : 'Show QR'}</button>
+              <button disabled={busy} onClick={() => copyInvitation(pendingQr)}><Copy size={16} /> Copy link</button>
+            </>}
+            <button disabled={busy} onClick={() => endQr(session, true)}>Switch collection method</button>
+            <button disabled={busy} onClick={() => endQr(session, false)}>End session</button>
+          </div>
         </section>}
-        {panel === 'live' && member && session?.mode === 'live' && <Suspense fallback={<p role="status">Loading voice interview…</p>}><VoiceRoom key={session.id} session={session} captured={capturedCount(member.answers)} base={'/interviews/' + session.id} close={() => { setPanel('manual'); void refresh().catch(() => {}); }} /></Suspense>}
-        {panel === 'recorded' && member && session?.mode === 'recorded' && session.active && <Recorder key={session.id} interview={session} member={member} close={async () => { await refresh(); setPanel('manual'); }} />}
-        {panel === 'recorded' && session?.mode === 'recorded' && !session.active && <p className="notice">Recording session ended. Your previously saved answers are available to edit.</p>}
-        {member && panel !== 'qr' && (panel !== 'methods' || readonly || member.revision > 0) &&
-          <AnswerForm key={member.id + panel} member={member} readonly={readonly} review={panel === 'review'} refresh={refresh} next={() => {
-            const index = household.members.findIndex(person => person.id === member.id);
-            const remaining = [...household.members.slice(index + 1), ...household.members.slice(0, index)];
-            const next = remaining.find(person => !isApproved(person) && !person.interview?.active);
-            if (next) select(next, 'review');
-            else setNotice('Member approved. Check the household submission status below.');
-          }} />}
+        {member && session?.mode === 'live' && <Suspense fallback={<p role="status">Loading voice interview…</p>}>
+          <VoiceRoom key={session.id} session={session} captured={capturedCount(member.answers)} base={'/interviews/' + session.id}
+            close={() => afterSession('answers')} switchMethod={() => afterSession('methods')} />
+        </Suspense>}
+        {member && session?.mode === 'recorded' && <Recorder key={session.id} interview={session} member={member}
+          leaveGuard={leaveGuard} close={afterSession} />}
+        {member && view === 'answers' && <AnswerForm key={member.id} member={member} readonly={readonly} canBeHead={!head || head.id === member.id}
+          leaveGuard={leaveGuard} onSaved={onSave} next={advance} />}
         {!member && <p className="notice">Add a member to begin collection.</p>}
       </div>
     </div>
     <section className="card submit-card">
       <div className="tile big">{readonly ? <CheckCircle2 size={25} /> : <Send size={24} />}</div>
-      <div><h3>{readonly ? 'Submitted and saved to server' : 'Household submission'}</h3><p>{approved} of {household.members.length} approved · {household.members.length - collected} with missing or conflicting answers</p></div>
-      {readonly ? <button onClick={back}>Return to dashboard</button> : <button className="primary" disabled={!ready || busy} onClick={() => {
-        if (window.confirm('Submit this household’s reviewed answers?')) {
+      <div><h3>{readonly ? 'Household submitted' : 'Household submission'}</h3>
+        <p>{approved} of {household.members.length} members approved</p>
+        {!readonly && !ready && <small>{!hasHead && household.members.length ? 'Assign a head of household and approve all members.' : 'Approve all members and finish their active sessions to submit.'}</small>}
+      </div>
+      {readonly ? <button onClick={back}>Return to dashboard</button> : ready && <button className="primary" disabled={busy} onClick={() => {
+        if (canLeave() && window.confirm('Submit this household’s reviewed answers?')) {
           void perform(async () => { await request('/households/' + household.id + '/submit', 'POST'); await refresh(); });
         }
       }}>Confirm submission <ChevronRight size={17} /></button>}
@@ -424,11 +441,15 @@ function App() {
   const [active, setActive] = useState<{ id: string; review: boolean }>();
   const [refreshing, setRefreshing] = useState(false);
   const refreshSequence = useRef(0);
+  const refreshPending = useRef(false);
+  const leaveGuard = useRef<LeaveGuard['current']>(null);
   const invitations = useRef(new Map<string, string>());
   const [error, setError] = useState('');
   const [capabilities, setCapabilities] = useState({ voice: false, recording: false });
-  async function refresh() {
+  async function refresh(background = false) {
+    if (background && refreshPending.current) return;
     const sequence = ++refreshSequence.current;
+    refreshPending.current = true;
     try {
       const snapshot = await request<Workspace>('/workspace');
       if (sequence !== refreshSequence.current) return;
@@ -439,8 +460,27 @@ function App() {
       if (error instanceof RequestError && error.status === 401) { setWorkspace(undefined); setActive(undefined); invitations.current.clear(); return; }
       setError(messageOf(error));
       throw error;
+    } finally {
+      if (sequence === refreshSequence.current) refreshPending.current = false;
     }
   }
+  function saveMember(member: Member) {
+    const householdId = active?.id;
+    refreshSequence.current++;
+    refreshPending.current = false;
+    setWorkspace(current => current && ({
+      ...current,
+      households: current.households.map(household => household.id === householdId ?
+        { ...household, members: household.members.map(person => person.id === member.id ? member : person) } : household),
+    }));
+  }
+  function canLeave() {
+    const guard = leaveGuard.current;
+    if (!guard) return true;
+    if (guard.block) { window.alert(guard.message); return false; }
+    return window.confirm(guard.message);
+  }
+  function goBack() { if (canLeave()) setActive(undefined); }
   async function refreshNow() {
     setRefreshing(true);
     try { await refresh(); }
@@ -454,7 +494,7 @@ function App() {
   useEffect(() => { window.scrollTo(0, 0); }, [active?.id]);
   useEffect(() => {
     if (!workspace) return;
-    const update = () => { if (!document.hidden) void refresh().catch(() => {}); };
+    const update = () => { if (!document.hidden) void refresh(true).catch(() => {}); };
     const timer = setInterval(update, 2500);
     document.addEventListener('visibilitychange', update);
     return () => { clearInterval(timer); document.removeEventListener('visibilitychange', update); };
@@ -465,9 +505,11 @@ function App() {
   return <div className="app-shell">
     <aside className="sidebar">
       <Brand />
-      <button className="nav-button" aria-label="Go to dashboard" onClick={() => setActive(undefined)}><LayoutGrid size={18} /> <span>Workspace</span><ChevronDown size={14} /></button>
+      <button className="nav-button" aria-label="Go to dashboard" onClick={goBack}><LayoutGrid size={18} /> <span>Workspace</span><ChevronDown size={14} /></button>
       <div className="side-bottom">
-        <button className="account" aria-label="Sign out" onClick={() => void request('/logout', 'POST').then(refresh).catch(e => setError(messageOf(e)))}>
+        <button className="account" aria-label="Sign out" onClick={() => {
+          if (canLeave()) void request('/logout', 'POST').then(() => refresh()).catch(e => setError(messageOf(e)));
+        }}>
           <span className="avatar">RD</span><span><strong>{workspace.enumerator.name}</strong><small>{workspace.enumerator.id}</small></span><LogOut size={17} aria-label="Sign out" />
         </button>
       </div>
@@ -480,7 +522,8 @@ function App() {
       </header>
       <div className="content">
         {error && <p className="notice error" role="alert">{error}</p>}
-        {household ? <HouseholdView key={household.id} household={household} capabilities={capabilities} refresh={refresh} openReview={Boolean(active?.review)} back={() => setActive(undefined)} invitations={invitations.current} />
+        {household ? <HouseholdView key={household.id} household={household} capabilities={capabilities} refresh={refresh} openReview={Boolean(active?.review)}
+          back={goBack} invitations={invitations.current} leaveGuard={leaveGuard} canLeave={canLeave} onSave={saveMember} />
           : <Dashboard workspace={workspace} open={(id, review = false) => { setActive({ id, review }); void refresh().catch(() => {}); }} />}
       </div>
     </main>

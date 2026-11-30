@@ -216,7 +216,8 @@ export class Store {
     }
     return parsed.data;
   }
-  save(memberId: string, workspace: string, input: z.infer<typeof manualInput>, recording?: SessionRow) {
+  save(memberId: string, workspace: string, input: z.infer<typeof manualInput>, options: { recording?: SessionRow; reviewed?: boolean } = {}) {
+    const { recording, reviewed } = options;
     return this.transaction(() => {
       const member = this.member(memberId, workspace, true);
       requireThat(!member.interview?.active || recording && this.activeSession(recording.id).member === memberId, 409, 'End the current collection session first.');
@@ -244,18 +245,22 @@ export class Store {
       }
       this.persist(member, answers, changed, recording ? 'recorded' : 'manual');
       if (recording) this.release(recording.id, missingFields(answers).length ? 'incomplete' : 'completed');
+      if (reviewed !== undefined) this.approveRevision(this.member(memberId), reviewed);
       return this.member(memberId);
     });
+  }
+  private approveRevision(member: Member, reviewedIssues: boolean) {
+    requireThat(!member.interview?.active, 409, 'End this member’s active session first.');
+    requireThat(!missingFields(member.answers).length, 422, 'Resolve missing and conflicting answers before approval.');
+    const issues = Object.values(member.answers).some(answer => answer.disposition !== 'answer') || unusualAge(member.answers.age);
+    requireThat(!issues || reviewedIssues, 422, 'Confirm that you reviewed the flagged answers.');
+    this.db.prepare('UPDATE member SET approved = ? WHERE id = ?').run(member.revision, member.id);
   }
   approve(id: string, workspace: string, revision: number, reviewedIssues: boolean) {
     return this.transaction(() => {
       const member = this.member(id, workspace, true);
       requireThat(member.revision === revision, 409, 'Answers changed. Review the latest revision.');
-      requireThat(!member.interview?.active, 409, 'End this member’s active session first.');
-      requireThat(!missingFields(member.answers).length, 422, 'Resolve missing and conflicting answers before approval.');
-      const issues = Object.values(member.answers).some(answer => answer.disposition !== 'answer') || unusualAge(member.answers.age);
-      requireThat(!issues || reviewedIssues, 422, 'Confirm that you reviewed the flagged answers.');
-      this.db.prepare('UPDATE member SET approved = ? WHERE id = ?').run(revision, id);
+      this.approveRevision(member, reviewedIssues);
       return this.member(id);
     });
   }

@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { buildApp } from '../server/app.ts';
 import { hash, MINUTE, secret, Store } from '../server/store.ts';
 import { workerKey } from '../server/config.ts';
-import { capturedCount, fields, hasCollectedAnswers, isApproved, missingFields } from '../shared/schema.ts';
+import { capturedCount, fields, hasCollectedAnswers, isApproved, languageSchema, missingFields } from '../shared/schema.ts';
 import { clarificationFor, questionFor } from '../agent/prompts.ts';
 import { readBack } from '../agent/summary.ts';
 import type { Household, Proposal } from '../shared/schema.ts';
@@ -82,16 +82,17 @@ test('the household roster fills the head’s relationship and the interviewer a
   assert.match(summary, /Could we clarify .*the age/);
   assert.doesNotMatch(summary, /unknown/i);
   assert.doesNotMatch(summary, /Self\b/);
-  assert.match(readBack('en-IN', member.answers, { ...context, proxy: true }), /Durga Prasad is the head of the household/);
+  assert.match(readBack('en-IN', member.answers, { ...context, proxy: true }), /for Durga Prasad\. They are the head of the household/);
 });
 
 test('birthplace needs a place name and a valid answer replaces an older generic entry', t => {
   const db = new Store(':memory:');
   t.after(() => db.db.close());
   const { workspace, member } = setup(db);
-  assert.equal(questionFor('en-IN', 'birthplace', null, false, 'Durga'), 'Where were you born?');
-  assert.equal(questionFor('en-IN', 'birthplace', null, true, 'Durga'), 'Where was Durga born?');
-  assert.match(clarificationFor('en-IN', 'birthplace') ?? '', /the name of the place/);
+  assert.equal(questionFor('en-IN', 'birthplace', null, false, 'Durga'), 'What is your birthplace?');
+  assert.equal(questionFor('en-IN', 'birthplace', null, true, 'Durga'), 'What is Durga’s birthplace?');
+  assert.match(clarificationFor('en-IN', 'birthplace', false) ?? '', /the name of the place where you were born/);
+  assert.match(clarificationFor('en-IN', 'birthplace', true) ?? '', /the name of the place where they were born/);
   for (const value of ['village', 'A small town.', 'gaon']) {
     assert.throws(() => db.save(member.id, workspace, { revision: 0, answers: { birthplace: { value } } }), /actual birthplace name/);
   }
@@ -110,6 +111,20 @@ test('birthplace needs a place name and a valid answer replaces an older generic
   ]);
   assert.deepEqual(named.conflicts, []);
   assert.equal(named.member.answers.birthplace?.value, 'Sunna Mohi');
+});
+
+test('proxy readback names the subject once in each interview language', t => {
+  const db = new Store(':memory:');
+  t.after(() => db.db.close());
+  const { member, workspace } = setup(db);
+  const saved = db.save(member.id, workspace, { revision: member.revision, answers: inputs });
+  for (const language of languageSchema.options) {
+    const summary = readBack(language, saved.answers, { proxy: true, subject: 'Suresh', headName: null });
+    assert.equal(summary.match(/Suresh/g)?.length, 1, summary);
+    assert.match(summary, /Suresh Das/);
+    assert.match(summary, /45/);
+    assert.match(summary, /Cuttack/);
+  }
 });
 
 test('a new sign-in has five fictional households with distinct collection states', t => {
@@ -265,9 +280,10 @@ test('recording applies selected edits using the same schema, then a reviewed ho
   try {
     const { workspace, household, member } = setup(db, 'HH-004');
     const { interview } = db.createInterview(member.id, workspace, { ...config, mode: 'recorded' }, 15);
-    assert.throws(() => db.save(member.id, workspace, { revision: 0, answers: { age: { value: 200 } } }, db.session(interview.id)), /Invalid age/);
+    const recording = db.session(interview.id);
+    assert.throws(() => db.save(member.id, workspace, { revision: 0, answers: { age: { value: 200 } } }, { recording }), /Invalid age/);
     assert.equal(db.member(member.id).revision, 0);
-    const saved = db.save(member.id, workspace, { revision: 0, answers: inputs }, db.session(interview.id));
+    const saved = db.save(member.id, workspace, { revision: 0, answers: inputs }, { recording });
     assert.equal(saved.answers.age?.source, 'recorded');
     assert.equal(saved.interview?.active, false);
     db.approve(member.id, workspace, saved.revision, false);
@@ -470,4 +486,33 @@ test('a roster nickname is separate from the collected full name and only one he
     assert.equal(saved.json().name, 'Nila');
     assert.equal(saved.json().answers.fullName.value, 'Nila Das');
   } finally { await app.close(); }
+});
+
+test('approving edited answers saves them atomically and unlocks household submission', async t => {
+  const app = await buildApp(':memory:');
+  t.after(() => app.close());
+  const login = await app.inject({ method: 'POST', url: '/api/login', payload: { email: 'hack@janlekha.com', password: 'hack@janlekha.com' } });
+  assert.equal(login.statusCode, 200);
+  const headers = { cookie: String(login.headers['set-cookie']).split(';')[0] };
+  const workspace = await app.inject({ url: '/api/workspace', headers });
+  const household = workspace.json<{ households: Household[] }>().households.find(h => h.code === 'HH-004')!;
+  const member = household.members[0];
+  const url = '/api/members/' + member.id + '/approve';
+  const approval = (answers: Record<string, { value: string | number }>, revision = member.revision) => app.inject({
+    url, method: 'POST', headers, payload: { revision, answers, reviewed: false },
+  });
+  const submit = () => app.inject({ url: '/api/households/' + household.id + '/submit', method: 'POST', headers });
+  assert.equal((await submit()).statusCode, 409);
+  assert.equal((await approval({ age: { value: 46 } })).statusCode, 422);
+  const afterFailure = (await app.inject({ url: '/api/households/' + household.id, headers })).json<Household>().members[0];
+  assert.equal(afterFailure.revision, member.revision);
+  assert.deepEqual(afterFailure.answers, member.answers);
+  const approved = await approval(inputs);
+  assert.equal(approved.statusCode, 200);
+  assert.equal(isApproved(approved.json()), true);
+  assert.equal((await approval({ age: { value: 47 } })).statusCode, 409);
+  const submitted = await submit();
+  assert.equal(submitted.statusCode, 200);
+  assert.ok(submitted.json().submittedAt);
+  assert.equal(submitted.json().members[0].answers.age.value, 45);
 });

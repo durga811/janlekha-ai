@@ -5,6 +5,13 @@ import { prompts } from './prompts.ts';
 type Facts = Partial<Record<Field, string>>;
 type Context = { proxy: boolean; subject: string; headName: string | null };
 
+const proxySummary: Record<Language, (name: string) => string> = {
+  'en-IN': name => `Here’s what I recorded for ${name}. `,
+  'hi-IN': name => `मैंने ${name} के लिए ये जवाब दर्ज किए हैं। `,
+  'hi-IN-x-hinglish': name => `मैंने ${name} के लिए ये answers note किए हैं। `,
+  'od-IN': name => `ମୁଁ ${name}ଙ୍କ ପାଇଁ ଏହି ଉତ୍ତରଗୁଡ଼ିକ ଲେଖିଛି। `,
+};
+
 const tongues: Partial<Record<Language, Record<string, string>>> = {
   'hi-IN': { english: 'अंग्रेज़ी', hindi: 'हिंदी', odia: 'ओड़िया' },
   'hi-IN-x-hinglish': { english: 'English', hindi: 'हिंदी', odia: 'ओड़िया' },
@@ -23,11 +30,10 @@ const englishEducation: Record<string, string> = {
   postgraduate: 'completed postgraduate study', other: 'reported a different schooling level',
 };
 
-function englishSentences(facts: Facts, { proxy, subject, headName }: Context) {
-  const who = proxy ? subject : 'You';
-  const are = proxy ? 'is' : 'are';
-  const whose = proxy ? `${subject}’s` : 'Your';
-  const motherTongueOwner = proxy || !facts.birthplace ? whose : 'your';
+function englishSentences(facts: Facts, { proxy, headName }: Context) {
+  const who = proxy ? 'They' : 'You';
+  const whose = proxy ? 'their' : 'your';
+  const motherTongueOwner = facts.birthplace ? whose : proxy ? 'Their' : 'Your';
   const relationship = facts.relationship === 'head' ? 'the head of the household' :
     facts.relationship && facts.relationship !== 'other' ?
       `${headName ? `${headName}’s` : 'the household head’s'} ${choices.relationship[facts.relationship as keyof typeof choices.relationship].toLowerCase()}` : null;
@@ -37,34 +43,33 @@ function englishSentences(facts: Facts, { proxy, subject, headName }: Context) {
       facts.maritalStatus && !neverMarried ? displayValue('maritalStatus', facts.maritalStatus).toLowerCase() : '';
   const demographics = [facts.sex, marital].filter(Boolean).join(' and ');
   const origin = [
-    facts.birthplace && `${who} ${proxy ? 'was' : 'were'} born in ${facts.birthplace}`,
+    facts.birthplace && `${who} were born in ${facts.birthplace}`,
     facts.motherTongue && `${motherTongueOwner} mother tongue is ${facts.motherTongue}`,
   ].filter(Boolean).join(', and ');
   const schooling = [facts.education && englishEducation[facts.education], facts.literacy && (facts.literacy === 'literate' ? 'can read and write' : 'cannot read and write')].filter(Boolean).join(' and ');
-  const identity = facts.fullName && facts.age ? `${proxy ? `${facts.fullName} is` : `You’re ${facts.fullName},`} ${facts.age} years old` :
-    facts.fullName ? proxy ? `I recorded the full name as ${facts.fullName}` : `Your full name is ${facts.fullName}` :
-      facts.age && `${who} ${are} ${facts.age} years old`;
+  const identity = !proxy && facts.fullName ? (facts.age ? `You’re ${facts.fullName}, ${facts.age} years old` :
+    `Your full name is ${facts.fullName}`) : facts.age && `${who} are ${facts.age} years old`;
   return [identity,
-    relationship ? `${who} ${are} ${relationship}` : facts.relationship === 'other' &&
+    relationship ? `${who} are ${relationship}` : facts.relationship === 'other' &&
       `I recorded a different relationship to ${headName ?? 'the head of the household'}`,
-    demographics && `${who} ${are} ${demographics}`,
-    neverMarried && `${who} ${proxy ? 'has' : 'have'} never been married`,
+    demographics && `${who} are ${demographics}`,
+    neverMarried && `${who} have never been married`,
     origin,
     schooling && `${who} ${schooling}`,
     facts.workedLastYear && `${who} ${facts.workedLastYear === 'yes' ? 'worked' : 'did not work'} in the past year`,
   ];
 }
 
-function hindiSentences(facts: Facts, { proxy, subject, headName }: Context, language: 'hi-IN' | 'hi-IN-x-hinglish') {
+function hindiSentences(facts: Facts, { proxy, headName }: Context, language: 'hi-IN' | 'hi-IN-x-hinglish') {
   const mixed = language === 'hi-IN-x-hinglish';
-  const who = proxy ? subject : 'आप';
-  const whose = proxy ? `${subject} का` : 'आपका';
-  const ageOf = proxy ? `${subject} की` : 'आपकी';
+  const who = proxy ? 'वे' : 'आप';
+  const whose = proxy ? 'उनका' : 'आपका';
+  const ageOf = proxy ? 'उनकी' : 'आपकी';
   const values: Record<string, string> = prompts[language].values;
   const relationship = facts.relationship === 'head' ? `${who} इस परिवार के मुखिया हैं` :
     facts.relationship === 'other' ? `${headName ?? 'परिवार के मुखिया'} से रिश्ता अन्य के रूप में दर्ज है` :
       facts.relationship && `${who} ${headName ?? 'परिवार के मुखिया'} के ${values[facts.relationship]} हैं`;
-  const identity = [facts.fullName && `${whose} ${mixed ? 'full name' : 'पूरा नाम'} ${facts.fullName} है`,
+  const identity = [!proxy && facts.fullName && `${whose} ${mixed ? 'full name' : 'पूरा नाम'} ${facts.fullName} है`,
     facts.age && `${ageOf} ${mixed ? 'age' : 'उम्र'} ${facts.age} साल है`].filter(Boolean).join(' और ');
   return [identity, relationship,
     facts.sex && `लिंग ${values[facts.sex]} दर्ज है`,
@@ -73,18 +78,18 @@ function hindiSentences(facts: Facts, { proxy, subject, headName }: Context, lan
     facts.motherTongue && `${ageOf} ${mixed ? 'mother tongue' : 'मातृभाषा'} ${facts.motherTongue} है`,
     facts.education && `पढ़ाई का स्तर ${values[facts.education]} है`,
     facts.literacy && `${who} ${values[facts.literacy]}`,
-    facts.workedLastYear && `${proxy ? `${subject} ने` : 'आपने'} पिछले साल ${facts.workedLastYear === 'yes' ? 'काम किया' : 'कोई काम नहीं किया'}`,
+    facts.workedLastYear && `${proxy ? 'उन्होंने' : 'आपने'} पिछले साल ${facts.workedLastYear === 'yes' ? 'काम किया' : 'कोई काम नहीं किया'}`,
   ];
 }
 
-function odiaSentences(facts: Facts, { proxy, subject, headName }: Context) {
-  const who = proxy ? subject : 'ଆପଣ';
-  const whose = proxy ? `${subject}ଙ୍କ` : 'ଆପଣଙ୍କ';
+function odiaSentences(facts: Facts, { proxy, headName }: Context) {
+  const who = proxy ? 'ସେ' : 'ଆପଣ';
+  const whose = proxy ? 'ତାଙ୍କ' : 'ଆପଣଙ୍କ';
   const values: Record<string, string> = prompts['od-IN'].values;
   const relationship = facts.relationship === 'head' ? `${who} ଏହି ପରିବାରର ମୁଖ୍ୟ` :
     facts.relationship === 'other' ? `${headName ?? 'ପରିବାରର ମୁଖ୍ୟ'}ଙ୍କ ସହ ସମ୍ପର୍କ ଅନ୍ୟ ବୋଲି ଲେଖା ହୋଇଛି` :
       facts.relationship && `${who} ${headName ?? 'ପରିବାରର ମୁଖ୍ୟ'}ଙ୍କ ${values[facts.relationship]}`;
-  const identity = [facts.fullName && `${whose} ପୂରା ନାମ ${facts.fullName}`, facts.age && `${whose} ବୟସ ${facts.age} ବର୍ଷ`].filter(Boolean).join(' ଏବଂ ');
+  const identity = [!proxy && facts.fullName && `${whose} ପୂରା ନାମ ${facts.fullName}`, facts.age && `${whose} ବୟସ ${facts.age} ବର୍ଷ`].filter(Boolean).join(' ଏବଂ ');
   return [identity, relationship,
     facts.sex && `ଲିଙ୍ଗ ${values[facts.sex]} ବୋଲି ଲେଖା ହୋଇଛି`,
     facts.maritalStatus && `${who} ${values[facts.maritalStatus]}`, facts.birthplace && `${whose} ଜନ୍ମ ${facts.birthplace}ରେ ହୋଇଥିଲା`,
@@ -111,6 +116,7 @@ export function readBack(language: Language, answers: Answers, context: Context)
     language === 'od-IN' ? odiaSentences(facts, context) : hindiSentences(facts, context, language);
   const fullStop = language === 'en-IN' ? '.' : '।';
   const known = sentences.filter(Boolean).join(`${fullStop} `);
-  return (known ? copy.summary + known + `${fullStop} ` : '') +
+  const summary = context.proxy ? proxySummary[language](facts.fullName ?? context.subject) : copy.summary;
+  return (known || context.proxy && facts.fullName ? summary : '') + (known ? known + `${fullStop} ` : '') +
     (toClarify.length ? copy.clarifySummary(toClarify.join(', ')) : '') + copy.check;
 }

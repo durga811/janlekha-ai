@@ -24,8 +24,9 @@ function joinError(error: unknown) {
   return 'Could not connect to the interview. Try again.';
 }
 
-export function VoiceRoom({ session, captured, base, citizen = false, close }: {
-  session: Interview; captured: number; base: string; citizen?: boolean; close?: () => void;
+export function VoiceRoom({ session, captured, base, citizen = false, close, switchMethod }: {
+  session: Interview; captured: number; base: string; citizen?: boolean;
+  close?: () => void | Promise<void>; switchMethod?: () => void | Promise<void>;
 }) {
   const [consent, setConsent] = useState(false);
   const [adult, setAdult] = useState(false);
@@ -160,10 +161,10 @@ export function VoiceRoom({ session, captured, base, citizen = false, close }: {
       recover(joinError(error), retry);
     }
   }
-  async function end() {
+  async function end(after = close) {
     canConnect.current = false;
     setEnding(true);
-    try { await request(base + '/end', 'POST'); dispose(); close?.(); }
+    try { await request(base + '/end', 'POST'); dispose(); await after?.(); }
     catch (error) { canConnect.current = session.active; setEnding(false); setError(messageOf(error)); }
   }
   const warning = ['disconnected', 'error', 'expired'].includes(visibleState);
@@ -209,7 +210,10 @@ export function VoiceRoom({ session, captured, base, citizen = false, close }: {
         }).catch(() => setError('Could not change microphone access. Try again.'));
       }}>{muted ? <MicOff size={16} /> : <Mic size={16} />} {muted ? 'Unmute' : 'Mute'}</button>}
       <button className="end-call" onClick={() => void end()} disabled={ending}><Square size={14} /> End</button>
-    </div> : close && <button className="primary" onClick={close}>Return to saved answers</button>}
+      {switchMethod && <button disabled={ending} onClick={() => {
+        if (window.confirm('End this interview and choose another collection method? Saved answers will be kept.')) void end(switchMethod);
+      }}>Switch collection method</button>}
+    </div> : close && <button className="primary" onClick={() => void close()}>Return to saved answers</button>}
     {citizen && <p className="subtle">Ask your enumerator if you need help.</p>}
   </section>;
 }

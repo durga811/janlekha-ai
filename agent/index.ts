@@ -115,7 +115,7 @@ async function run(ctx: JobContext) {
           switched = copy.switched;
           if (stage === 'consent') prompt = copy.consent(proxy, snapshot.subject, spokenNames[language][speaker]);
         }
-        const clarification = activeField && clarificationFor(language, activeField);
+        const clarification = activeField && clarificationFor(language, activeField, proxy);
         if (result.intent === 'end' || stage === 'consent' && result.intent === 'decline') {
           close('incomplete');
         } else if (stage === 'consent' && result.intent !== 'agree') {

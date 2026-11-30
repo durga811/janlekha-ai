@@ -118,7 +118,7 @@ async function smoke(language: Language) {
     for (const text of cases[language]) clips.push(await synthesize(text, language, 'priya', 16000).then(pcm));
     const birthplaceReplies: Buffer[] = [];
     if (language === 'en-IN') {
-      for (const text of ['A village.', 'Cuttack.']) birthplaceReplies.push(await synthesize(text, language, 'priya', 16000).then(pcm));
+      for (const text of ['I was born in a village.', 'I was born in Cuttack.']) birthplaceReplies.push(await synthesize(text, language, 'priya', 16000).then(pcm));
     }
     const languageRequest = startLanguage === language ? null : await synthesize(
       'Can we do the interview in Hinglish, a mix of Hindi and English, please?', startLanguage, 'priya', 16000,
@@ -154,10 +154,15 @@ async function smoke(language: Language) {
     await waitFor(() => state === 'listening', language + ' first question');
     await push(clips[1]);
     if (birthplaceReplies.length) {
-      await waitFor(() => state === 'listening' && prompt === 'Where were you born?', 'short birthplace question');
+      await waitFor(() => state === 'listening' && prompt === 'What is your birthplace?', 'explicit birthplace question');
+      await delay(400);
       await push(birthplaceReplies[0]);
-      await waitFor(() => state === 'listening' && /name of the place/.test(prompt), 'request for the actual place name');
+      await waitFor(() => state === 'listening' && /name of the place where you were born/.test(prompt), 'request for the actual birthplace name').catch(async error => {
+        const member = await saved();
+        throw new Error(`${error.message}. Last agent state: ${state}. Last prompt: ${prompt}. Birthplace captured: ${Boolean(member.answers.birthplace)}.`);
+      });
       assert.equal((await saved()).answers.birthplace, undefined);
+      await delay(400);
       await push(birthplaceReplies[1]);
     }
     const first = await waitFor(async () => {

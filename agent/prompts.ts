@@ -6,7 +6,7 @@ const standardPrompts = {
     consent: (proxy: boolean, name: string, interviewer: string) => proxy
       ? `Hi, I’m ${interviewer}. I’m here to collect a few household details for ${name}. Are you the adult authorized to answer for them, and can we begin?`
       : `Hi, I’m ${interviewer}. I’m here to collect a few household details. Am I speaking with ${name}, and is now a good time to begin?`,
-    questions: ['What is your full name?', 'How are you related to the person listed as the head of your household?', 'How old are you in completed years?', 'How do you report your sex: male, female or transgender?', 'What is your marital status?', 'What is your mother tongue?', 'What was the last class or degree you completed?', 'Can you read and write in any language?', 'Did you do any work in the past twelve months?', 'Where were you born?'],
+    questions: ['What is your full name?', 'How are you related to the person listed as the head of your household?', 'How old are you in completed years?', 'How do you report your sex: male, female or transgender?', 'What is your marital status?', 'What is your mother tongue?', 'What was the last class or degree you completed?', 'Can you read and write in any language?', 'Did you do any work in the past twelve months?', 'What is your birthplace?'],
     fullName: (name: string, full: boolean, proxy: boolean) => proxy ? `What’s ${name}’s full name?` : full ? `I have you as ${name}. Is that your full name? If it needs a correction, tell me how I should record it.` : `${name}, could you tell me your full name?`,
     relationship: (name: string, proxy: boolean, subject: string) => proxy ? `How is ${subject} related to ${name}?` : `How are you related to ${name}?`,
     clarifySummary: (items: string) => `Could we clarify ${items}? You can tell me now or check with your enumerator. `,
@@ -78,17 +78,24 @@ export function questionFor(language: Language, field: Field, headName: string |
 }
 
 const proxyBirthplace: Record<Language, (name: string) => string> = {
-  'en-IN': name => `Where was ${name} born?`,
+  'en-IN': name => `What is ${name}’s birthplace?`,
   'hi-IN': name => `${name} का जन्म कहाँ हुआ?`,
   'hi-IN-x-hinglish': name => `${name} का जन्म कहाँ हुआ?`,
   'od-IN': name => `${name}ଙ୍କ ଜନ୍ମ କେଉଁଠି ହୋଇଥିଲା?`,
 };
 
 const placeNameQuestion: Record<Language, string> = {
-  'en-IN': 'What’s the name of the place?',
-  'hi-IN': 'उस जगह का नाम क्या है?',
-  'hi-IN-x-hinglish': 'उस जगह का नाम क्या है?',
-  'od-IN': 'ସେହି ଜାଗାର ନାମ କଣ?',
+  'en-IN': 'What’s the name of the place where you were born?',
+  'hi-IN': 'जिस जगह आपका जन्म हुआ, उसका नाम क्या है?',
+  'hi-IN-x-hinglish': 'जहाँ आपका जन्म हुआ, उस जगह का नाम क्या है?',
+  'od-IN': 'ଆପଣ ଯେଉଁଠାରେ ଜନ୍ମ ହୋଇଥିଲେ, ସେ ଜାଗାର ନାମ କଣ?',
+};
+
+const proxyPlaceName: Record<Language, string> = {
+  'en-IN': 'What’s the name of the place where they were born?',
+  'hi-IN': 'जहाँ उनका जन्म हुआ, उस जगह का नाम क्या है?',
+  'hi-IN-x-hinglish': 'जहाँ उनका जन्म हुआ, उस जगह का नाम क्या है?',
+  'od-IN': 'ସେ ଯେଉଁଠାରେ ଜନ୍ମ ହୋଇଥିଲେ, ସେ ଜାଗାର ନାମ କଣ?',
 };
 
 const extraHelp: Record<Language, Partial<Record<Field, string>>> = {
@@ -110,8 +117,8 @@ const extraHelp: Record<Language, Partial<Record<Field, string>>> = {
   },
 };
 
-export function clarificationFor(language: Language, field: Field) {
-  if (field === 'birthplace') return placeNameQuestion[language];
+export function clarificationFor(language: Language, field: Field, proxy: boolean) {
+  if (field === 'birthplace') return (proxy ? proxyPlaceName : placeNameQuestion)[language];
   if (field === 'education') return prompts[language].educationHelp;
   return extraHelp[language][field];
 }

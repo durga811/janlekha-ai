@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+export const demoSignIn = 'hack@janlekha.com';
+
 export const fields = ['fullName', 'relationship', 'age', 'sex', 'maritalStatus', 'motherTongue', 'education', 'literacy', 'workedLastYear', 'birthplace'] as const;
 export const fieldSchema = z.enum(fields);
 export type Field = z.infer<typeof fieldSchema>;

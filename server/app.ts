@@ -7,7 +7,7 @@ import { existsSync } from 'node:fs';
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
-import { capturedCount, fields, languageSchema, voiceSchema, manualInput, proposal, missingFields, recordedTranscriptLimit } from '../shared/schema.ts';
+import { capturedCount, demoSignIn, fields, languageSchema, voiceSchema, manualInput, proposal, missingFields, recordedTranscriptLimit } from '../shared/schema.ts';
 import type { RecordingPreview, RecordingProgress } from '../shared/schema.ts';
 import { agentName, voiceAvailable, workerKey } from './config.ts';
 import { AppError, Store, hash, MINUTE, publicSession, requireThat } from './store.ts';
@@ -15,9 +15,8 @@ import type { SessionRow } from './store.ts';
 import { interpret } from './providers.ts';
 import { downloadRecordingTranscript, recordingStatus, startRecordingJob } from './recording.ts';
 
-const email = 'hack@janlekha.com';
 const salt = randomBytes(16);
-const passwordHash = scryptSync(email, salt, 32);
+const passwordHash = scryptSync(demoSignIn, salt, 32);
 const workspaceCookie = 'janlekha_workspace';
 const idSchema = z.uuid();
 const audioTypes = new Map([['audio/webm', 'webm'], ['audio/mp4', 'm4a'], ['audio/ogg', 'ogg'], ['audio/wav', 'wav']]);
@@ -163,7 +162,7 @@ export async function buildApp(dbPath = process.env.DATABASE_PATH || './data/jan
     requireThat(process.env.DEMO_MODE !== 'false', 403, 'Sign-in is unavailable.');
     const input = z.strictObject({ email: z.string().trim().max(100), password: z.string().max(100) }).parse(req.body);
     limit('login:' + req.ip, 25, 15);
-    requireThat(input.email.toLowerCase() === email && timingSafeEqual(scryptSync(input.password, salt, 32), passwordHash), 401, 'Check your email and password.');
+    requireThat(input.email.toLowerCase() === demoSignIn && timingSafeEqual(scryptSync(input.password, salt, 32), passwordHash), 401, 'Check your email and password.');
     const token = req.cookies[workspaceCookie];
     if (token) {
       try { db.workspace(token); return { ok: true }; } catch (error) { if (!(error instanceof AppError)) throw error; }
@@ -194,8 +193,12 @@ export async function buildApp(dbPath = process.env.DATABASE_PATH || './data/jan
   });
   app.patch('/api/members/:id', req => db.save(where(req.params), workspace(req.cookies), manualInput.parse(req.body)));
   app.post('/api/members/:id/approve', req => {
-    const input = z.strictObject({ revision: z.number().int(), reviewed: z.boolean() }).parse(req.body);
-    return db.approve(where(req.params), workspace(req.cookies), input.revision, input.reviewed);
+    const { revision, answers, reviewed } = manualInput.extend({
+      answers: manualInput.shape.answers.optional(), reviewed: z.boolean(),
+    }).parse(req.body);
+    const memberId = where(req.params);
+    const owner = workspace(req.cookies);
+    return answers ? db.save(memberId, owner, { revision, answers }, { reviewed }) : db.approve(memberId, owner, revision, reviewed);
   });
   app.post('/api/households/:id/submit', req => db.submit(where(req.params), workspace(req.cookies)));
   app.post('/api/members/:id/interviews', req => {
@@ -343,7 +346,7 @@ export async function buildApp(dbPath = process.env.DATABASE_PATH || './data/jan
   });
   app.patch('/api/interviews/:id/apply', req => {
     const { row, member, owner } = recording(req);
-    const saved = db.save(member.id, owner, manualInput.parse(req.body), row);
+    const saved = db.save(member.id, owner, manualInput.parse(req.body), { recording: row });
     recordings.delete(row.id);
     return saved;
   });
